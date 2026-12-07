@@ -20,6 +20,7 @@ import {
   nextProfileName,
 } from "../core/instances.js";
 import { mouseEventIsInside, useMouseWheel } from "./mouse.js";
+import { formatDatabaseDetails } from "../core/database.js";
 import {
   completeDirectoryPath,
   displayHomeRelativePath,
@@ -74,7 +75,7 @@ function defaultGitConfig(port = 3000): LaunchConfig {
     path: process.env.PRAIRIELEARN_PATH ?? "",
     branch: null,
     port,
-    isolated_database: false,
+    isolated_database: "off",
     force_rebuild: false,
     local_only: false,
     no_watch_upstream: false,
@@ -136,6 +137,7 @@ function App(): React.ReactElement {
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [confirmCleanStop, setConfirmCleanStop] = useState(false);
+  const [showDatabases, setShowDatabases] = useState(false);
 
   const refresh = async (preferredId = selectedId) => {
     const generation = ++refreshGeneration.current;
@@ -172,6 +174,38 @@ function App(): React.ReactElement {
     const interval = setInterval(() => void refresh(selectedId), 500);
     return () => clearInterval(interval);
   }, [selectedId, errorCode, view]);
+
+  useEffect(() => {
+    if (view !== "backend" || !showDatabases || !connected || backendBusy)
+      return;
+    let cancelled = false;
+    const refreshDatabases = async () => {
+      try {
+        const next = await requestBackend(
+          "backend.status",
+          {},
+          { autoStart: false },
+        );
+        if (!cancelled) {
+          setStatus(next);
+          setBackendError(null);
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setConnected(false);
+          setBackendError(
+            cause instanceof Error ? cause.message : String(cause),
+          );
+        }
+      }
+    };
+    void refreshDatabases();
+    const interval = setInterval(() => void refreshDatabases(), 500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [view, showDatabases, connected, backendBusy]);
 
   useEffect(() => {
     if (view !== "config") return;
@@ -363,6 +397,8 @@ function App(): React.ReactElement {
         setBackendError(null);
         setConfirmCleanStop(false);
         setView("dashboard");
+      } else if (input === "d") {
+        setShowDatabases((show) => !show);
       } else if (input === "k") void controlBackend("kill");
       else if (input === "r") void controlBackend("restart");
       else if (input === "x") setConfirmCleanStop(true);
@@ -594,6 +630,7 @@ function App(): React.ReactElement {
         status={status}
         busy={backendBusy}
         confirmCleanStop={confirmCleanStop}
+        showDatabases={showDatabases}
         message={backendMessage}
         error={backendError}
       />
@@ -720,6 +757,7 @@ export function BackendView({
   status,
   busy = false,
   confirmCleanStop = false,
+  showDatabases = false,
   message,
   error,
 }: {
@@ -727,6 +765,7 @@ export function BackendView({
   status: SupervisorStatus | null;
   busy?: boolean;
   confirmCleanStop?: boolean;
+  showDatabases?: boolean;
   message?: string | null;
   error?: string | null;
 }): React.ReactElement {
@@ -742,7 +781,8 @@ export function BackendView({
           : ""}
       </Text>
       <Text dimColor>
-        k kill backend only · x clean stop · r restart · b/Esc back · q quit
+        k kill backend only · x clean stop · r restart · d databases · b/Esc
+        back · q quit
       </Text>
       <Text dimColor>
         k leaves durable workers and PrairieLearn processes running.
@@ -751,6 +791,22 @@ export function BackendView({
         x stops all managed processes, then the backend, so another version can
         start cleanly. The manager exits when the clean stop completes.
       </Text>
+      {showDatabases ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>Linked databases</Text>
+          {!connected || !status ? (
+            <Text dimColor>
+              Database details unavailable: backend not connected.
+            </Text>
+          ) : status.instances.length === 0 ? (
+            <Text dimColor>No profiles configured.</Text>
+          ) : (
+            status.instances.map((instance) => (
+              <Text key={instance.id}>{formatDatabaseDetails(instance)}</Text>
+            ))
+          )}
+        </Box>
+      ) : null}
       {confirmCleanStop ? (
         <Text color="yellow">
           Stop all managed instances and the backend? x confirm · n/Esc cancel
@@ -992,8 +1048,14 @@ export function ConfigView(props: {
       ) : null}
       {selectedField?.key === "isolated_database" ? (
         <Text dimColor>
-          Creates and reuses a profile-specific PostgreSQL database; Redis
-          remains shared.
+          {props.draft.mode === "git" &&
+          props.draft.isolated_database === "ephemeral"
+            ? "Creates a fresh PostgreSQL database per run and drops it on cleanup."
+            : props.draft.mode === "git" &&
+                props.draft.isolated_database === "persistent"
+              ? "Creates and reuses a profile-specific PostgreSQL database."
+              : "Uses PrairieLearn's shared/default PostgreSQL database."}{" "}
+          Redis remains shared.
         </Text>
       ) : null}
       {props.error ? <Text color="red">{props.error}</Text> : null}
@@ -1007,7 +1069,12 @@ export function configFields(config: LaunchConfig): ConfigField[] {
       { label: "PrairieLearn path", key: "path", kind: "directory" },
       { label: "Branch/ref (blank=current)", key: "branch", kind: "text" },
       { label: "Host port", key: "port", kind: "text" },
-      { label: "Isolated database", key: "isolated_database", kind: "boolean" },
+      {
+        label: "Isolated database",
+        key: "isolated_database",
+        kind: "choice",
+        choices: ["off", "persistent", "ephemeral"],
+      },
       {
         label: "Always run make deps",
         key: "force_rebuild",

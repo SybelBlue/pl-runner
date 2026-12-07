@@ -375,7 +375,7 @@ async function checkCompatibility(
   }
   const version = await probeProtocol(socket);
   if (version === PROTOCOL_VERSION) return;
-  if (version !== 1 && version !== 2) {
+  if (version !== 1 && version !== 2 && version !== 3) {
     throw new RemoteError(
       "PROTOCOL_MISMATCH",
       `unsupported backend protocol: ${version}`,
@@ -431,7 +431,7 @@ function probeProtocol(socket: net.Socket): Promise<number> {
 
 function sendLegacyShutdown(
   socket: net.Socket,
-  protocol: 1 | 2,
+  protocol: 1 | 2 | 3,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const id = randomUUID();

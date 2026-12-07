@@ -1,0 +1,23 @@
+import { isActive } from "./instances.js";
+import type { DatabaseIsolation, InstanceStatus } from "./types.js";
+
+/** Normalize persisted settings, including the former boolean representation. */
+export function migrateDatabaseIsolation(value: unknown): DatabaseIsolation {
+  if (value === true || value === "true") return "persistent";
+  if (value === false || value === "false" || value == null || value === "")
+    return "off";
+  if (value === "off" || value === "persistent" || value === "ephemeral")
+    return value;
+  throw new Error(`invalid database isolation: ${String(value)}`);
+}
+
+export function formatDatabaseDetails(instance: InstanceStatus): string {
+  const run = instance.run;
+  const config = run?.config ?? instance.config;
+  const state = run?.state ?? "stopped";
+  const context = run && !isActive(state) ? `last run, ${state}` : state;
+  if (config.mode !== "git" || config.isolated_database === "off")
+    return `${instance.name}: not managed (${context})`;
+  if (!run?.database) return `${instance.name}: unavailable (${context})`;
+  return `${instance.name}: ${run.database.name} (${run.database.ephemeral ? "ephemeral" : "persistent"}; ${context})`;
+}

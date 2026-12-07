@@ -37,7 +37,7 @@ test("rejects malformed launch configurations", () => {
       path: "/pl",
       branch: null,
       port: 3000,
-      isolated_database: false,
+      isolated_database: "off",
       force_rebuild: false,
       local_only: true,
       no_watch_upstream: true,
@@ -57,4 +57,38 @@ test("rejects malformed launch configurations", () => {
       quiet: false,
     }),
   );
+});
+
+test("validates database isolation modes and defaults to off", () => {
+  const config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: false,
+  };
+  assert.equal(launchConfigSchema.parse(config).mode, "git");
+  assert.equal(
+    (launchConfigSchema.parse(config) as { isolated_database: string })
+      .isolated_database,
+    "off",
+  );
+  for (const mode of ["off", "persistent", "ephemeral"]) {
+    assert.equal(
+      (
+        launchConfigSchema.parse({ ...config, isolated_database: mode }) as {
+          isolated_database: string;
+        }
+      ).isolated_database,
+      mode,
+    );
+  }
+  for (const value of [true, false, "temporary", null]) {
+    assert.throws(() =>
+      launchConfigSchema.parse({ ...config, isolated_database: value }),
+    );
+  }
 });

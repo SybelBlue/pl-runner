@@ -9,7 +9,7 @@ import type {
   SupervisorStatus,
 } from "./types.js";
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const WORKER_PROTOCOL_VERSION = 1;
 
 export const instanceNameSchema = z.string().trim().min(1).max(64);
@@ -20,7 +20,7 @@ const gitConfigSchema = z.object({
   path: z.string().min(1),
   branch: z.string().nullable(),
   port: portSchema,
-  isolated_database: z.boolean(),
+  isolated_database: z.enum(["off", "persistent", "ephemeral"]).default("off"),
   force_rebuild: z.boolean(),
   local_only: z.boolean(),
   no_watch_upstream: z.boolean(),

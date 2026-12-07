@@ -11,15 +11,19 @@ pl                         # open the dashboard
 pl status                  # concise noninteractive status
 pl run --instance main --path ~/PrairieLearn --port 3000 --detach
 pl run --instance feature --path ~/PrairieLearn --branch feature --port 3001 --detach
+pl run --instance scratch --path ~/PrairieLearn --isolated-database ephemeral --detach
 pl docker --instance course ./exampleCourse --port 3002 --detach
 pl status                  # show every configured instance
 pl logs --instance feature --follow
 pl stop --instance feature
 pl backend status
+pl backend databases       # show linked database names and lifetimes
 pl backend stop            # leaves managed instances running
 ```
 
-`pl run` and `pl docker` create or update a named profile and then start it. Both accept `--port <host-port>`; Docker maps that port to the image's internal port 3000. Git profiles can opt into a stable profile-specific PostgreSQL database with `--isolated-database`. This option is off by default and does not isolate Redis.
+`pl run` and `pl docker` create or update a named profile and then start it. Both accept `--port <host-port>`; Docker maps that port to the image's internal port 3000. Git profiles accept `--isolated-database [off|persistent|ephemeral]`, defaulting to `off`. The bare flag selects `persistent`, which reuses a stable profile-specific PostgreSQL database. `ephemeral` creates a fresh database per run and drops it, including its tables, when the run ends or is stopped. Upstream-triggered reloads within a run reuse its database. Both naming schemes start with `prairielearn_`, matching `prairielearn_*` bulk cleanup commands. Redis remains shared.
+
+`pl backend databases` lists each profile's linked database name, persistent/ephemeral label, and run state. It accepts `--instance <name>` and `--json`; JSON includes the status envelope with database metadata under each run. Completed runs are labeled as the last run, and database existence is not queried. Shared/default and Docker databases are not managed. Database details may be unavailable for workers launched by older versions.
 
 Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selects the target only when exactly one profile is eligible; otherwise it lists the names and asks for an explicit selector. Add `--json` for automation. Attached start commands stream only that run's logs; Ctrl+C detaches without stopping PrairieLearn.
 
@@ -32,12 +36,14 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 - `x`: stop the selected instance
 - `r`: restart the selected running instance
 - `c`: configure the selected Git or Docker profile, or view an active run's configuration read-only
-- `b`: open backend controls; `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
+- `b`: open backend controls; `d` toggles linked database details, `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
 - arrow keys/PageUp/PageDown or the mouse wheel over the log pane: scroll logs
 - `End`: resume auto-follow
 - `q`: exit without stopping PrairieLearn
 
-Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). The v3 state store migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile never deletes its isolated PostgreSQL database.
+Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). The v3 state store migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Previous boolean isolation settings migrate from `false` to `off` and `true` to `persistent`. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile does not delete its persistent PostgreSQL database.
+
+Ephemeral cleanup requires `dropdb`. Cleanup failures are logged without changing the run's exit result. Killing the worker with SIGKILL or shutting down the host can leave an ephemeral database behind; orphan databases are not collected automatically.
 
 See [docs/architecture.md](docs/architecture.md) for the process, protocol, recovery, and security model.
 

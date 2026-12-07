@@ -31,11 +31,11 @@ CLI ─────┴→ typed client ─→ (protocol/framing)      │       
 
 ## Protocol
 
-Supervisor protocol v3 uses newline-delimited JSON on a permission-restricted Unix-domain socket. Every request contains `protocol`, `id`, `type`, and `payload`; every response repeats the ID and contains either `result` or a structured `error`. Long-lived log connections bind to an instance and immutable run ID before receiving sequenced `log` events.
+Supervisor protocol v4 uses newline-delimited JSON on a permission-restricted Unix-domain socket. Every request contains `protocol`, `id`, `type`, and `payload`; every response repeats the ID and contains either `result` or a structured `error`. Long-lived log connections bind to an instance and immutable run ID before receiving sequenced `log` events.
 
-The supervisor supports handshake/capabilities, aggregate status, profile create/update/delete, host inspection, profile-scoped start/stop/restart, run-scoped log tail/subscription, approved Docker-daemon startup, and backend status/shutdown. The internal worker protocol remains v1 and supports status and stop so a v3 supervisor can recover workers launched before an upgrade.
+The supervisor supports handshake/capabilities, aggregate status, profile create/update/delete, host inspection, profile-scoped start/stop/restart, run-scoped log tail/subscription, approved Docker-daemon startup, and backend status/shutdown. The internal worker protocol remains v1 and supports status and stop so a v4 supervisor can recover workers launched before an upgrade. Workers optionally report linked database metadata in their state; older workers may omit it.
 
-The envelope and operation-specific payloads are runtime-validated from the same operation map used for client-side TypeScript inference. A new client gracefully shuts down a legacy v1 or v2 supervisor, leaves its workers running, starts v3 on the same socket, migrates state, and reconnects to those workers.
+The envelope and operation-specific payloads are runtime-validated from the same operation map used for client-side TypeScript inference. A new client gracefully shuts down a legacy v1, v2, or v3 supervisor, leaves its workers running, starts v4 on the same socket, migrates state, and reconnects to those workers.
 
 ## Lifecycle and recovery
 
@@ -45,7 +45,7 @@ An explicit instance stop sends SIGINT to the active process group, SIGTERM afte
 
 Workers write state atomically and append sequenced lifecycle/stdout/stderr events. A restarted supervisor reconciles every current record from worker state files and control sockets. Missing worker state for a previously active run becomes a typed recovery failure for that profile without affecting others. A host restart never automatically relaunches profiles.
 
-Git workers write a private effective PrairieLearn config into the run directory. It preserves PrairieLearn's normal config-source precedence and overrides `serverPort`. With database isolation enabled, preparation starts support services, creates a stable profile-specific PostgreSQL database if absent, and overlays `postgresqlDatabase`. Docker workers map the configured host port to container port 3000.
+Git workers write a private effective PrairieLearn config into the run directory. It preserves PrairieLearn's normal config-source precedence and overrides `serverPort`. The `isolated_database` setting accepts `off` (default), `persistent`, or `ephemeral`; existing boolean values migrate to `off`/`persistent`, including v3 profile and run snapshots. Persistent isolation creates and reuses a stable profile-specific PostgreSQL database. Ephemeral isolation creates a fresh database named from the run ID, reuses it across upstream reloads within that run, and drops it with `dropdb --if-exists --force` during final cleanup, before worktree removal and terminal state publication. Both naming schemes retain the `prairielearn_` prefix for bulk cleanup compatibility. The worker overlays `postgresqlDatabase` for either isolated mode and persists the linked database name and lifetime for backend recovery. Cleanup is registered only after successful creation; drop failures are logged without masking the original run result or skipping worktree cleanup. Database details are available through `pl backend databases` (including selectors and JSON) and the dashboard backend controls without querying PostgreSQL. Docker workers map the configured host port to container port 3000.
 
 ## Storage and security
 
@@ -53,9 +53,9 @@ Git workers write a private effective PrairieLearn config into the run directory
 - Stale sockets are removed only when they are sockets owned by the current UID.
 - The v3 JSON state store uses atomic rename and leaves v2 JSON and legacy YAML sources untouched after migration.
 - The event log sanitizes ANSI/OSC and other terminal control sequences before persistence.
-- Logs retain each profile's active run and five completed runs, bounded to 10 MiB per run. Profile deletion removes those run directories but not databases.
+- Logs retain each profile's active run and five completed runs, bounded to 10 MiB per run. Profile deletion removes those run directories but does not delete persistent databases.
 - There is no network listener, remote client, cross-user access, elevation, or arbitrary shell-command endpoint.
 
 ## Deliberate exclusions
 
-Windows, remote management, public protocol compatibility, automatic isolated-database deletion, OS login services, application-level health probes, and automatic post-reboot restart remain out of scope.
+Windows, remote management, public protocol compatibility, orphan-database collection after worker SIGKILL or host failure, OS login services, application-level health probes, and automatic post-reboot restart remain out of scope.

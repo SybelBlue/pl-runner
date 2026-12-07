@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasInternet } from "../system/internet.js";
+import { migrateDatabaseIsolation } from "../core/database.js";
 import { createBranchWorktree } from "./worktree.js";
 import { git, validateProjectPath } from "../system/git.js";
 import { resolvePath, withoutVirtualEnv } from "../system/path.js";
 import { runCommand, runInteractiveProcess } from "../system/process.js";
 import {
+  createEphemeralDatabase,
+  dropEphemeralDatabase,
   ensureIsolatedDatabase,
   writeEffectivePrairieLearnConfig,
 } from "./prairielearn-config.js";
@@ -16,6 +19,7 @@ import type {
   GitConfig,
   Logger,
   RunOptions,
+  RunDatabase,
 } from "../core/types.js";
 
 export type LaunchControl = {
@@ -31,10 +35,12 @@ export type LaunchControl = {
     phase: string,
   ) => void;
   onFailure?: (code: string, message: string) => void;
+  onDatabase?: (database: RunDatabase | null) => void;
 };
 
 export type LaunchRuntime = {
   instanceId: string;
+  runId: string;
   runDir: string;
   env?: NodeJS.ProcessEnv;
 };
@@ -56,7 +62,7 @@ export async function normalizeRunConfig(
     path: resolvePath(rawPath),
     branch: options.branch ?? null,
     port: options.port ?? 3000,
-    isolated_database: options.isolated_database,
+    isolated_database: migrateDatabaseIsolation(options.isolated_database),
     force_rebuild: options.force_rebuild,
     local_only: options.local_only,
     no_watch_upstream: options.no_watch_upstream,
@@ -98,10 +104,18 @@ export async function launchRun(
 
   let launchPath = config.path;
   let cleanup: (() => Promise<void>) | undefined;
+  let ephemeralDatabase: string | undefined;
   let branchWorktree = false;
+  const databaseEnv = withoutVirtualEnv(runtime?.env);
 
   try {
-    let launchEnv = withoutVirtualEnv(runtime?.env);
+    if (config.isolated_database === "ephemeral" && !runtime) {
+      const message = "ephemeral database requires a managed run ID";
+      control.onFailure?.("INVALID_CONFIG", message);
+      logger.error(message);
+      return 1;
+    }
+    let launchEnv = databaseEnv;
     const supportStatus = await prepareSupportServices(
       config.path,
       config.quiet,
@@ -159,6 +173,7 @@ export async function launchRun(
         launchPath,
         runDir: runtime.runDir,
         instanceId: runtime.instanceId,
+        runId: runtime.runId,
         port: config.port,
         isolatedDatabase: config.isolated_database,
         env: runtime.env,
@@ -166,7 +181,20 @@ export async function launchRun(
       launchEnv = { ...launchEnv, PL_CONFIG_PATH: effective.path };
       if (effective.databaseName) {
         try {
-          await ensureIsolatedDatabase(effective.databaseName, logger);
+          if (config.isolated_database === "ephemeral") {
+            await createEphemeralDatabase(
+              effective.databaseName,
+              logger,
+              databaseEnv,
+            );
+            ephemeralDatabase = effective.databaseName;
+          } else {
+            await ensureIsolatedDatabase(
+              effective.databaseName,
+              logger,
+              databaseEnv,
+            );
+          }
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);
@@ -175,6 +203,14 @@ export async function launchRun(
           return 1;
         }
       }
+      control.onDatabase?.(
+        effective.databaseName
+          ? {
+              name: effective.databaseName,
+              ephemeral: config.isolated_database === "ephemeral",
+            }
+          : null,
+      );
     }
 
     let rebuild =
@@ -237,6 +273,15 @@ export async function launchRun(
     logger.error(error instanceof Error ? error.message : String(error));
     return 1;
   } finally {
+    if (ephemeralDatabase) {
+      try {
+        await dropEphemeralDatabase(ephemeralDatabase, logger, databaseEnv);
+      } catch (error) {
+        logger.warn(
+          `could not drop ephemeral PostgreSQL database ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
     if (cleanup) await cleanup();
   }
 }

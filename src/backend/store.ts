@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { nextAvailablePort } from "../core/instances.js";
+import { migrateDatabaseIsolation } from "../core/database.js";
 import { loadSavedConfig, stateFilePath } from "./state.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
 import type {
@@ -197,8 +198,13 @@ function normalizeStateV3(parsed: Partial<SupervisorState>): SupervisorState {
         .map((instance) => ({
           id: instance.id,
           name: instance.name,
-          config: instance.config,
-          currentRun: instance.currentRun ?? null,
+          config: normalizeDatabaseConfig(instance.config),
+          currentRun: instance.currentRun
+            ? {
+                ...instance.currentRun,
+                config: normalizeDatabaseConfig(instance.currentRun.config),
+              }
+            : null,
           history: Array.isArray(instance.history)
             ? instance.history.filter(
                 (item): item is string => typeof item === "string",
@@ -259,6 +265,15 @@ function migrateStateV2(previous: SupervisorStateV2): SupervisorState {
   };
 }
 
+function normalizeDatabaseConfig(config: LaunchConfig): LaunchConfig {
+  return config.mode === "git"
+    ? {
+        ...config,
+        isolated_database: migrateDatabaseIsolation(config.isolated_database),
+      }
+    : config;
+}
+
 function migrateLaunchConfig(
   value: unknown,
   fallbackPort: number,
@@ -271,7 +286,7 @@ function migrateLaunchConfig(
       path: config.path,
       branch: typeof config.branch === "string" ? config.branch : null,
       port: validPort(config.port) ?? fallbackPort,
-      isolated_database: config.isolated_database === true,
+      isolated_database: migrateDatabaseIsolation(config.isolated_database),
       force_rebuild: config.force_rebuild === true,
       local_only: config.local_only === true,
       no_watch_upstream: config.no_watch_upstream === true,

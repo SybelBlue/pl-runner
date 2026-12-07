@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { runCommand } from "../system/process.js";
 import { expandHome } from "../system/path.js";
-import type { Logger } from "../core/types.js";
+import type { DatabaseIsolation, Logger } from "../core/types.js";
 
 export type EffectiveConfig = {
   path: string;
@@ -14,8 +15,9 @@ export async function writeEffectivePrairieLearnConfig(options: {
   launchPath: string;
   runDir: string;
   instanceId: string;
+  runId: string;
   port: number;
-  isolatedDatabase: boolean;
+  isolatedDatabase: DatabaseIsolation;
   env?: NodeJS.ProcessEnv;
 }): Promise<EffectiveConfig> {
   const env = options.env ?? process.env;
@@ -35,9 +37,12 @@ export async function writeEffectivePrairieLearnConfig(options: {
     if (source) config = deepMerge(config, source);
   }
 
-  const databaseName = options.isolatedDatabase
-    ? isolatedDatabaseName(options.instanceId)
-    : null;
+  const databaseName =
+    options.isolatedDatabase === "off"
+      ? null
+      : options.isolatedDatabase === "ephemeral"
+        ? `prairielearn_pl_runner_ephemeral_${createHash("sha256").update(options.runId).digest("hex").slice(0, 24)}`
+        : isolatedDatabaseName(options.instanceId);
   config.serverPort = String(options.port);
   if (databaseName) config.postgresqlDatabase = databaseName;
 
@@ -51,16 +56,14 @@ export async function writeEffectivePrairieLearnConfig(options: {
 export async function ensureIsolatedDatabase(
   databaseName: string,
   logger: Logger,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
-  const check = await runCommand("psql", [
-    "-U",
-    "postgres",
-    "-d",
-    "postgres",
-    "-Atqc",
-    query,
-  ]);
+  const check = await runCommand(
+    "psql",
+    ["-U", "postgres", "-d", "postgres", "-Atqc", query],
+    { env },
+  );
   if (check.status === 127)
     throw new Error("isolated database requires the psql command");
   if (check.status !== 0)
@@ -70,25 +73,66 @@ export async function ensureIsolatedDatabase(
   if (check.stdout.trim() === "1") return;
 
   logger.info(`creating isolated PostgreSQL database ${databaseName}...`);
-  const create = await runCommand("createdb", ["-U", "postgres", databaseName]);
+  const create = await runCommand(
+    "createdb",
+    ["-U", "postgres", databaseName],
+    { env },
+  );
   if (create.status === 0) return;
   if (create.status === 127)
     throw new Error("isolated database requires the createdb command");
 
   // A concurrent creator may have won the race. Verify before reporting failure.
-  const recheck = await runCommand("psql", [
-    "-U",
-    "postgres",
-    "-d",
-    "postgres",
-    "-Atqc",
-    query,
-  ]);
+  const recheck = await runCommand(
+    "psql",
+    ["-U", "postgres", "-d", "postgres", "-Atqc", query],
+    { env },
+  );
   if (recheck.status === 0 && recheck.stdout.trim() === "1") return;
   throw new Error(
     create.stderr.trim() ||
       `could not create PostgreSQL database ${databaseName}`,
   );
+}
+
+export async function createEphemeralDatabase(
+  databaseName: string,
+  logger: Logger,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const dropTool = await runCommand("dropdb", ["--version"], { env });
+  if (dropTool.status !== 0)
+    throw new Error("ephemeral database requires the dropdb command");
+
+  logger.info(`creating ephemeral PostgreSQL database ${databaseName}...`);
+  // Unlike persistent databases, an ephemeral database must never be reused.
+  const create = await runCommand(
+    "createdb",
+    ["-U", "postgres", databaseName],
+    { env },
+  );
+  if (create.status === 127)
+    throw new Error("ephemeral database requires the createdb command");
+  if (create.status !== 0)
+    throw new Error(
+      create.stderr.trim() ||
+        `could not create PostgreSQL database ${databaseName}`,
+    );
+}
+
+export async function dropEphemeralDatabase(
+  databaseName: string,
+  logger: Logger,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  logger.info(`dropping ephemeral PostgreSQL database ${databaseName}...`);
+  const drop = await runCommand(
+    "dropdb",
+    ["-U", "postgres", "--if-exists", "--force", databaseName],
+    { env },
+  );
+  if (drop.status !== 0)
+    throw new Error(drop.stderr.trim() || `dropdb exited with ${drop.status}`);
 }
 
 function isolatedDatabaseName(instanceId: string): string {

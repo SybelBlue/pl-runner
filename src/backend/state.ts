@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeDockerImageTag } from "../worker/docker.js";
 import { expandHome } from "../system/path.js";
+import { migrateDatabaseIsolation } from "../core/database.js";
 import type { DockerConfig, GitConfig, SavedConfig } from "../core/types.js";
 
 export function stateFilePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -52,9 +53,8 @@ export function parseConfigYaml(contents: string): SavedConfig | null {
         path: requireString(values, "path"),
         branch: optionalString(values.get("branch")),
         port: optionalPort(values.get("port")) ?? 3000,
-        isolated_database: optionalBoolean(
+        isolated_database: migrateDatabaseIsolation(
           values.get("isolated_database"),
-          false,
         ),
         force_rebuild: requireBoolean(values, "force_rebuild"),
         local_only: requireBoolean(values, "local_only"),
@@ -147,16 +147,6 @@ function requireBoolean(
   if (value === "true") return true;
   if (value === "false") return false;
   throw new Error(`invalid boolean: ${key}`);
-}
-
-function optionalBoolean(
-  value: string | null | undefined,
-  fallback: boolean,
-): boolean {
-  if (value === undefined || value === null || value === "") return fallback;
-  if (value === "true") return true;
-  if (value === "false") return false;
-  throw new Error("invalid boolean");
 }
 
 function optionalPort(value: string | null | undefined): number | null {

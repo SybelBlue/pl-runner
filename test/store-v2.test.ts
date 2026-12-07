@@ -39,7 +39,7 @@ test("imports legacy YAML once and leaves it untouched", async () => {
       path: "/PrairieLearn",
       branch: null,
       port: 3000,
-      isolated_database: false,
+      isolated_database: "off",
       force_rebuild: false,
       local_only: true,
       no_watch_upstream: true,
@@ -126,6 +126,7 @@ test("preserves a v2 current run and gives a distinct saved config a free port",
             mode: "git",
             path: "/PrairieLearn",
             branch: null,
+            isolated_database: true,
             force_rebuild: false,
             local_only: true,
             no_watch_upstream: true,
@@ -151,8 +152,81 @@ test("preserves a v2 current run and gives a distinct saved config a free port",
       state.instances[0]?.id,
     );
     assert.equal(state.instances[0]?.config.port, 3000);
+    assert.equal(
+      state.instances[0]?.config.mode === "git" &&
+        state.instances[0].config.isolated_database,
+      "persistent",
+    );
     assert.equal(state.instances[1]?.config.port, 3001);
     assert.deepEqual(state.instances[0]?.history, ["old-run"]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("normalizes v3 profile and run isolation without losing database metadata", async () => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-store-isolation-test-"),
+  );
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: false,
+  };
+  const database = {
+    name: "prairielearn_pl_runner_ephemeral_test",
+    ephemeral: true,
+  };
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).stateFile,
+      JSON.stringify({
+        schemaVersion: 3,
+        migratedLegacyConfig: true,
+        instances: [true, false, undefined, "ephemeral"].map(
+          (value, index) => ({
+            id: `instance-${index}`,
+            name: `profile-${index}`,
+            config: { ...config, isolated_database: value },
+            history: [],
+            currentRun: {
+              runId: `run-${index}`,
+              state: "stopped",
+              config: { ...config, isolated_database: value },
+              database,
+            },
+          }),
+        ),
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.deepEqual(
+      state.instances.map(
+        (instance) =>
+          instance.config.mode === "git" && instance.config.isolated_database,
+      ),
+      ["persistent", "off", "off", "ephemeral"],
+    );
+    assert.deepEqual(
+      state.instances.map(
+        (instance) =>
+          instance.currentRun?.config.mode === "git" &&
+          instance.currentRun.config.isolated_database,
+      ),
+      ["persistent", "off", "off", "ephemeral"],
+    );
+    assert.deepEqual(state.instances[3]?.currentRun?.database, database);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

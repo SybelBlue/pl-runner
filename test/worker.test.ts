@@ -27,7 +27,7 @@ test("records worker failures that happen before lifecycle logging starts", asyn
           path: "/PrairieLearn",
           branch: null,
           port: 3000,
-          isolated_database: false,
+          isolated_database: "off",
           force_rebuild: false,
           local_only: true,
           no_watch_upstream: true,

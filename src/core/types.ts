@@ -1,10 +1,17 @@
 export type DockerImageTag = "us-prod-live" | "latest";
 
+export type DatabaseIsolation = "off" | "persistent" | "ephemeral";
+
+export type RunDatabase = {
+  name: string;
+  ephemeral: boolean;
+};
+
 export type RunOptions = {
   path?: string;
   branch?: string | null;
   port?: number;
-  isolated_database: boolean;
+  isolated_database: DatabaseIsolation;
   force_rebuild: boolean;
   local_only: boolean;
   no_watch_upstream: boolean;
@@ -79,6 +86,8 @@ export type WorkerState = {
   exitCode: number | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** Absent for workers launched before database reporting was added. */
+  database?: RunDatabase | null;
 };
 
 export type RunRecord = WorkerState & {

@@ -151,6 +151,9 @@ export async function runWorker(requestPath: string): Promise<number> {
       failureCode = code;
       failureMessage = message;
     },
+    onDatabase(database) {
+      void persist({ database });
+    },
   };
 
   let exitCode = 1;
@@ -185,6 +188,7 @@ export async function runWorker(requestPath: string): Promise<number> {
         applyOfflineDefaults(normalized, logger);
         exitCode = await launchRun(normalized, logger, false, control, {
           instanceId: request.instanceId,
+          runId: request.runId,
           runDir: request.runDir,
           env: process.env,
         });

@@ -18,14 +18,14 @@ complete -c pl -f -n 'not __pl_seen_subcommand' -s v -l version -d 'Show the ins
 complete -c pl -f -s q -l quiet -d 'Suppress PrairieLearn launcher output'
 complete -c pl -f -l json -d 'Emit JSON output'
 complete -c pl -f -l detach -d 'Wait for startup and detach'
-complete -c pl -f -n '__fish_seen_subcommand_from run docker start status stop restart logs' -l instance -r -d 'Named instance profile'
+complete -c pl -f -n '__fish_seen_subcommand_from run docker start status stop restart logs backend' -l instance -r -d 'Named instance profile'
 
 complete -c pl -n '__fish_seen_subcommand_from run' -s b -l branch -r -d 'Branch, remote branch, or ref to launch'
 complete -c pl -n '__fish_seen_subcommand_from run' -s f -l force-rebuild -d 'Run make deps before launch'
 complete -c pl -n '__fish_seen_subcommand_from run' -s l -l local-only -d 'Skip git pull before launch'
 complete -c pl -n '__fish_seen_subcommand_from run' -s p -l path -r -F -d 'PrairieLearn server checkout path'
 complete -c pl -n '__fish_seen_subcommand_from run' -l port -r -d 'Host TCP port'
-complete -c pl -n '__fish_seen_subcommand_from run' -l isolated-database -d 'Use a profile-specific PostgreSQL database'
+complete -c pl -n '__fish_seen_subcommand_from run' -l isolated-database -a 'off persistent ephemeral' -d 'Database isolation mode (bare flag: persistent)'
 complete -c pl -n '__fish_seen_subcommand_from run' -s q -l quiet -d 'Suppress PrairieLearn launcher output'
 complete -c pl -n '__fish_seen_subcommand_from run' -s w -l no-watch-upstream -d 'Disable upstream polling and auto-restart'
 complete -c pl -n '__fish_seen_subcommand_from run' -l allow-pull-failure -d 'Continue after git pull fails'
@@ -42,4 +42,4 @@ complete -c pl -n '__fish_seen_subcommand_from logs' -s f -l follow -d 'Continue
 complete -c pl -n '__fish_seen_subcommand_from logs' -l tail -r -d 'Number of recent events'
 complete -c pl -n '__fish_seen_subcommand_from logs' -l stream -a 'all stdout stderr' -d 'Filter output stream'
 
-complete -c pl -n '__fish_seen_subcommand_from backend' -a 'status stop'
+complete -c pl -n '__fish_seen_subcommand_from backend' -a 'status databases stop'

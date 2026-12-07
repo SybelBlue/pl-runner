@@ -30,7 +30,7 @@ test("parses run options, selectors, ports, and quiet aliases", () => {
   assert.equal(parsed.options.local_only, true);
   assert.equal(parsed.options.path, "/pl");
   assert.equal(parsed.options.port, 3001);
-  assert.equal(parsed.options.isolated_database, true);
+  assert.equal(parsed.options.isolated_database, "persistent");
   assert.equal(parsed.instance, "alpha");
   assert.equal(parsed.options.no_watch_upstream, true);
   assert.equal(parsed.detach, true);
@@ -60,6 +60,39 @@ test("parses docker options and positional course path", () => {
     quiet: true,
     course_path: "course",
   });
+});
+
+test("parses isolation modes and backend database options", () => {
+  assert.equal(parseArgs(["run"]).options.isolated_database, "off");
+  assert.equal(
+    parseArgs(["run", "--isolated-database"]).options.isolated_database,
+    "persistent",
+  );
+  for (const mode of ["off", "persistent", "ephemeral"]) {
+    const parsed = parseArgs([
+      "run",
+      "--isolated-database",
+      mode,
+      "--path",
+      "/pl",
+    ]);
+    assert.equal(parsed.options.isolated_database, mode);
+    assert.equal(parsed.options.path, "/pl");
+  }
+  assert.throws(
+    () => parseArgs(["run", "--isolated-database", "temporary"]),
+    /must be off, persistent, or ephemeral/,
+  );
+  const parsed = parseArgs([
+    "backend",
+    "databases",
+    "--instance",
+    "alpha",
+    "--json",
+  ]);
+  assert.equal(parsed.backendAction, "databases");
+  assert.equal(parsed.instance, "alpha");
+  assert.equal(parsed.json, true);
 });
 
 test("parses help and version commands", () => {
