@@ -59,7 +59,22 @@ test("backend databases prints lifetimes, filters JSON, and leaves a stopped bac
       packageVersion: "test",
     },
     instances: [
-      { id: "scratch", name: "Scratch", config: persistent, run },
+      {
+        id: "scratch",
+        name: "Scratch",
+        config: persistent,
+        run,
+        unresolvedDatabases: [
+          {
+            runId: "previous-run",
+            database: {
+              name: "prairielearn_failed_drop",
+              ephemeral: true,
+              cleanupStatus: "drop_failed",
+            },
+          },
+        ],
+      },
       {
         id: "main",
         name: "Main",
@@ -131,6 +146,10 @@ test("backend databases prints lifetimes, filters JSON, and leaves a stopped bac
     );
     assert.match(output.join("\n"), /Legacy: unavailable/);
     assert.match(output.join("\n"), /Shared: not managed/);
+    assert.match(
+      output.join("\n"),
+      /prairielearn_failed_drop.*drop failed.*previous run previous-run/,
+    );
     output.length = 0;
     assert.equal(
       await main(["backend", "databases", "--instance", "scratch", "--json"]),

@@ -329,9 +329,12 @@ exit 0
   await fs.writeFile(path.join(bin, "createdb"), "#!/bin/sh\nexit 0\n", {
     mode: 0o755,
   });
+  await fs.writeFile(path.join(bin, "psql"), "#!/bin/sh\nexit 0\n", {
+    mode: 0o755,
+  });
   await fs.writeFile(
     path.join(bin, "dropdb"),
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\nexit 23\n',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nexit 23\n',
     { mode: 0o755 },
   );
   await fs.chmod(path.join(bin, "make"), 0o755);
@@ -396,15 +399,15 @@ case "$3" in
     printf 'server-exited\\n' >> "$DB_CALLS"; exit "\${SERVER_STATUS:-0}" ;;
 esac
 `,
-    psql: "#!/bin/sh\necho 1\n",
+    psql: '#!/bin/sh\nif [ "$DB_EXISTS" = 1 ]; then echo 1; fi\n',
     createdb: `#!/bin/sh
 printf 'create %s\\n' "$3" >> "$DB_CALLS"
 printf '%s\\n' "$2" >> "$DB_USERS"
 printf 'create|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
-if [ "\${CREATE_STATUS:-0}" != 0 ]; then echo 'database already exists' >&2; exit 1; fi
+if [ "\${CREATE_STATUS:-0}" != 0 ]; then echo 'creation result uncertain' >&2; exit "$CREATE_STATUS"; fi
 `,
     dropdb: `#!/bin/sh
-if [ "$1" = "--version" ]; then exit 0; fi
+if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
 printf 'drop %s\\n' "$5" >> "$DB_CALLS"
 printf '%s\\n' "$2" >> "$DB_USERS"
 printf 'drop|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
@@ -429,6 +432,7 @@ exit "\${DROP_STATUS:-0}"
     connection?: boolean;
     invalid?: boolean;
     emptyUser?: boolean;
+    exists?: boolean;
   }> = [
     { name: "clean exit", mode: "ephemeral", status: 0 },
     {
@@ -452,7 +456,14 @@ exit "\${DROP_STATUS:-0}"
     { name: "server failure", mode: "ephemeral", server: "42", status: 42 },
     { name: "preparation failure", mode: "ephemeral", deps: "23", status: 23 },
     { name: "stop after creation", mode: "ephemeral", stop: true, status: 130 },
-    { name: "creation collision", mode: "ephemeral", create: "1", status: 1 },
+    { name: "creation collision", mode: "ephemeral", exists: true, status: 1 },
+    { name: "failed creation", mode: "ephemeral", create: "1", status: 1 },
+    {
+      name: "creation timeout after server success",
+      mode: "ephemeral",
+      create: "124",
+      status: 1,
+    },
     { name: "cleanup failure", mode: "ephemeral", drop: "19", status: 0 },
     {
       name: "server and cleanup failure",
@@ -487,7 +498,12 @@ exit "\${DROP_STATUS:-0}"
                 ? { postgresqlPassword: 1234 }
                 : scenario.emptyUser
                   ? { postgresqlUser: "" }
-                  : {},
+                  : scenario.mode === "off"
+                    ? {
+                        postgresqlPassword: 1234,
+                        postgresqlHost: "configured.host",
+                      }
+                    : {},
           ),
         );
         await fs.writeFile(callsFile, "");
@@ -505,7 +521,14 @@ exit "\${DROP_STATUS:-0}"
           false,
           {
             shouldStop: () => stop,
-            onDatabase: (linked) => {
+            onDatabase: async (linked) => {
+              if (linked?.ephemeral && !linked.cleanupStatus) {
+                assert.doesNotMatch(
+                  await fs.readFile(callsFile, "utf8"),
+                  /create /,
+                  "the database must be recorded before createdb runs",
+                );
+              }
               database = linked;
               stop = Boolean(scenario.stop);
             },
@@ -530,6 +553,8 @@ exit "\${DROP_STATUS:-0}"
               SERVER_STATUS: scenario.server ?? "0",
               DEPS_STATUS: scenario.deps ?? "0",
               CREATE_STATUS: scenario.create ?? "0",
+              DB_EXISTS:
+                scenario.exists || scenario.mode === "persistent" ? "1" : "0",
               DROP_STATUS: scenario.drop ?? "0",
             },
           },
@@ -539,21 +564,19 @@ exit "\${DROP_STATUS:-0}"
         if (scenario.connection) {
           assert.equal(
             await fs.readFile(connections, "utf8"),
-            ["create", "server", "drop"]
-              .map(
-                (command) =>
-                  `${command}|db.example.test|5433|configured_user|test-password\n`,
-              )
-              .join(""),
+            "create|db.example.test|5433|configured_user|test-password\n" +
+              "server|inherited.host|6543|inherited_user|inherited-password\n" +
+              "drop|db.example.test|5433|configured_user|test-password\n",
           );
         }
         if (scenario.invalid) {
           assert.equal(failure, "INVALID_CONFIG");
           assert.equal(database, undefined);
           assert.equal(calls, "");
-        } else if (scenario.create) {
+        } else if (scenario.exists) {
           assert.equal(failure, "DATABASE_PREPARATION_FAILED");
           assert.equal(database, undefined);
+          assert.doesNotMatch(calls, /create /);
           assert.doesNotMatch(calls, /drop /);
         } else if (scenario.mode === "ephemeral") {
           assert.ok(database?.ephemeral);
@@ -568,6 +591,8 @@ exit "\${DROP_STATUS:-0}"
             ),
           );
           const name = database.name;
+          if (scenario.create)
+            assert.equal(failure, "DATABASE_PREPARATION_FAILED");
           assert.match(name, /^prairielearn_/);
           assert.equal(
             calls.split("\n").filter((line) => line === `create ${name}`)
@@ -578,7 +603,7 @@ exit "\${DROP_STATUS:-0}"
             calls.split("\n").filter((line) => line === `drop ${name}`).length,
             1,
           );
-          if (scenario.stop || scenario.deps)
+          if (scenario.stop || scenario.deps || scenario.create)
             assert.doesNotMatch(calls, /server-exited/);
           else
             assert.ok(calls.indexOf("server-exited") < calls.indexOf("drop "));
@@ -593,6 +618,11 @@ exit "\${DROP_STATUS:-0}"
             database?.ephemeral ?? null,
             scenario.mode === "off" ? null : false,
           );
+          if (scenario.mode === "off")
+            assert.equal(
+              await fs.readFile(connections, "utf8"),
+              "server|inherited.host|6543|inherited_user|inherited-password\n",
+            );
         }
       });
     }

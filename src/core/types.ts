@@ -8,6 +8,11 @@ export type RunDatabase = {
   cleanupStatus?: "dropped" | "drop_failed";
 };
 
+export type UnresolvedDatabase = {
+  runId: string;
+  database: RunDatabase;
+};
+
 export type RunOptions = {
   path?: string;
   branch?: string | null;
@@ -104,6 +109,7 @@ export type InstanceRecord = {
   config: LaunchConfig;
   currentRun: RunRecord | null;
   history: string[];
+  unresolvedDatabases?: UnresolvedDatabase[];
 };
 
 export type SupervisorState = {
@@ -117,6 +123,7 @@ export type InstanceStatus = {
   name: string;
   config: LaunchConfig;
   run: RunRecord | null;
+  unresolvedDatabases?: UnresolvedDatabase[];
 };
 
 export type SupervisorStatus = {

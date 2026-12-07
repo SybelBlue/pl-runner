@@ -304,6 +304,7 @@ if [ "$1" = "remote" ]; then echo 'origin https://github.com/PrairieLearn/Prairi
 exit 0
 `,
       pnpm: "#!/bin/sh\nexit 0\n",
+      psql: "#!/bin/sh\nexit 0\n",
       uv: "#!/bin/sh\nexit 0\n",
       "redis-cli": `#!/bin/sh
 case "$1" in
@@ -322,7 +323,7 @@ exit 0
 `,
       createdb: '#!/bin/sh\nprintf "create %s\\n" "$3" >> "$DB_CALLS"\n',
       dropdb:
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\nprintf "drop %s\\n" "$5" >> "$DB_CALLS"\n',
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nprintf "drop %s\\n" "$5" >> "$DB_CALLS"\n',
     };
     for (const [name, script] of Object.entries(scripts)) {
       await fs.writeFile(path.join(bin, name), script, { mode: 0o755 });

@@ -201,6 +201,36 @@ test("normalizes v3 profile and run isolation without losing database metadata",
             name: `profile-${index}`,
             config: { ...config, isolated_database: value },
             history: [],
+            ...(index === 0
+              ? {
+                  unresolvedDatabases: [
+                    {
+                      runId: "failed-drop",
+                      database: {
+                        name: "prairielearn_failed_drop",
+                        ephemeral: true,
+                        cleanupStatus: "drop_failed",
+                      },
+                    },
+                    {
+                      runId: "unknown-drop",
+                      database: {
+                        name: "prairielearn_unknown_drop",
+                        ephemeral: true,
+                      },
+                    },
+                    {
+                      runId: "done",
+                      database: {
+                        name: "prairielearn_done",
+                        ephemeral: true,
+                        cleanupStatus: "dropped",
+                      },
+                    },
+                    null,
+                  ],
+                }
+              : {}),
             currentRun: {
               runId: `run-${index}`,
               state: "stopped",
@@ -228,6 +258,10 @@ test("normalizes v3 profile and run isolation without losing database metadata",
       ["persistent", "off", "off", "ephemeral", "off", "off"],
     );
     assert.deepEqual(state.instances[3]?.currentRun?.database, database);
+    assert.deepEqual(
+      state.instances[0]?.unresolvedDatabases?.map((item) => item.runId),
+      ["failed-drop", "unknown-drop"],
+    );
     const saved = JSON.parse(
       await fs.readFile(runtimePaths(env).stateFile, "utf8"),
     ) as SupervisorState;
@@ -349,6 +383,73 @@ test("retains five completed runs per profile without pruning another profile", 
       "b-1",
       "b-2",
     ]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("damaged run configurations are discarded without losing their profiles or healthy runs", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-broken-run-"));
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    isolated_database: "persistent",
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: true,
+  };
+  const configurations = [
+    undefined,
+    null,
+    1,
+    [],
+    { mode: "git", path: "" },
+    { mode: "unknown" },
+    config,
+  ];
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).stateFile,
+      JSON.stringify({
+        schemaVersion: 4,
+        migratedLegacyConfig: true,
+        instances: configurations.map((value, index) => ({
+          id: `profile-${index}`,
+          name: `profile-${index}`,
+          config,
+          history: ["older-run"],
+          currentRun: {
+            runId: `run-${index}`,
+            state: "stopped",
+            config: value,
+            database: { name: "prairielearn_test", ephemeral: false },
+          },
+        })),
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.equal(state.instances.length, configurations.length);
+    for (const instance of state.instances.slice(0, -1)) {
+      assert.equal(instance.currentRun, null);
+      assert.deepEqual(instance.config, config);
+      assert.deepEqual(instance.history, ["older-run"]);
+    }
+    assert.equal(state.instances.at(-1)?.currentRun?.runId, "run-6");
+    assert.deepEqual(state.instances.at(-1)?.currentRun?.database, {
+      name: "prairielearn_test",
+      ephemeral: false,
+    });
+    assert.equal(warnings.mock.calls.length, configurations.length - 1);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

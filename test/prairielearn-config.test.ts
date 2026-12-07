@@ -126,9 +126,12 @@ test("checks dropdb before creating an ephemeral database and reports command fa
     await assert.rejects(fs.access(calls));
     await fs.writeFile(
       path.join(directory, "dropdb"),
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\nprintf "dropped %s\\n" "$*" >> "$DB_CALLS"\nexit "${DROP_STATUS:-0}"\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nprintf "dropped %s\\n" "$*" >> "$DB_CALLS"\nexit "${DROP_STATUS:-0}"\n',
     );
     await fs.chmod(path.join(directory, "dropdb"), 0o755);
+    await fs.writeFile(path.join(directory, "psql"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
     await createEphemeralDatabase(name, logger, { env });
     await dropEphemeralDatabase(name, logger, { env });
     assert.equal(
@@ -176,6 +179,30 @@ test("overlays a stable database name only when isolation is enabled", async () 
     >;
     assert.equal(result.databaseName, "prairielearn_pl_runner_abc_123");
     assert.equal(config.postgresqlDatabase, result.databaseName);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("older dropdb clients are rejected before creation is attempted or registered", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-old-dropdb-"));
+  let registered = false;
+  try {
+    await fs.writeFile(
+      path.join(directory, "dropdb"),
+      '#!/bin/sh\necho "dropdb (PostgreSQL) 12.22"\n',
+      { mode: 0o755 },
+    );
+    await assert.rejects(
+      createEphemeralDatabase("prairielearn_old_tools", logger, {
+        env: { PATH: directory },
+        beforeCreate: () => {
+          registered = true;
+        },
+      }),
+      /client tools 13 or newer/,
+    );
+    assert.equal(registered, false);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -229,9 +256,9 @@ test("only explicit connection settings override inherited PostgreSQL environmen
       await fs.writeFile(
         path.join(directory, command),
         `#!/bin/sh
-if [ "$1" = "--version" ]; then exit 0; fi
+if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
 printf '%s|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" "$*" >> "$DB_CALLS"
-echo 1
+if [ "$DB_EXISTS" = 1 ]; then echo 1; fi
 `,
         { mode: 0o755 },
       );
@@ -242,7 +269,7 @@ echo 1
       DB_CALLS: calls,
     };
     await ensureIsolatedDatabase(configured.databaseName!, logger, {
-      env: connectionEnv,
+      env: { ...connectionEnv, DB_EXISTS: "1" },
       user: configured.postgresqlEnv.PGUSER,
     });
     await createEphemeralDatabase(configured.databaseName!, logger, {
@@ -254,7 +281,7 @@ echo 1
       user: configured.postgresqlEnv.PGUSER,
     });
     const records = (await fs.readFile(calls, "utf8")).trim().split("\n");
-    assert.equal(records.length, 3);
+    assert.equal(records.length, 4);
     for (const record of records) {
       const [host, port, user, password, args] = record.split("|");
       assert.deepEqual(
@@ -270,7 +297,7 @@ echo 1
       assert.doesNotMatch(args, /configured-test-password/);
     }
     await ensureIsolatedDatabase(configured.databaseName!, logger, {
-      env: { ...connectionEnv, PGUSER: "shell_user" },
+      env: { ...connectionEnv, PGUSER: "shell_user", DB_EXISTS: "1" },
     });
     assert.match(
       (await fs.readFile(calls, "utf8")).trim().split("\n").at(-1)!,
@@ -290,7 +317,7 @@ test(
     );
     const name = "prairielearn_timeout_test";
     const script = (command: string) => `#!/bin/sh
-if [ "$1" = "--version" ]; then exit 0; fi
+if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
 printf '%s\\n' "$PGCONNECT_TIMEOUT" >> "$CONNECT_TIMEOUTS"
 if [ "$HANG_COMMAND" = "${command}" ]; then
   trap '' TERM
@@ -333,7 +360,7 @@ exit 0
       );
       assert.equal(
         await fs.readFile(env.CONNECT_TIMEOUTS, "utf8"),
-        "5\n".repeat(3),
+        "5\n".repeat(4),
       );
     } finally {
       await fs.rm(directory, { recursive: true, force: true });

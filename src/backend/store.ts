@@ -12,6 +12,7 @@ import type {
   LaunchConfig,
   RunRecord,
   SupervisorState,
+  UnresolvedDatabase,
   WorkerState,
 } from "../core/types.js";
 
@@ -206,17 +207,19 @@ function normalizeState(
           id: instance.id,
           name: instance.name,
           config: normalizeDatabaseConfig(instance.config),
-          currentRun: instance.currentRun
-            ? {
-                ...instance.currentRun,
-                config: normalizeDatabaseConfig(instance.currentRun.config),
-              }
-            : null,
+          currentRun: normalizeSavedRun(instance.currentRun),
           history: Array.isArray(instance.history)
             ? instance.history.filter(
                 (item): item is string => typeof item === "string",
               )
             : [],
+          ...(Array.isArray(instance.unresolvedDatabases)
+            ? {
+                unresolvedDatabases: normalizeUnresolvedDatabases(
+                  instance.unresolvedDatabases,
+                ),
+              }
+            : {}),
         }))
     : [];
   return {
@@ -224,6 +227,47 @@ function normalizeState(
     instances,
     migratedLegacyConfig: parsed.migratedLegacyConfig === true,
   };
+}
+
+function normalizeSavedRun(value: unknown): RunRecord | null {
+  if (!value) return null;
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const run = value as RunRecord;
+    const config = migrateLaunchConfig(run.config, 3000);
+    if (config) return { ...run, config };
+  }
+  console.warn(
+    "prairielearn: warning: discarding a saved run with invalid or missing configuration",
+  );
+  return null;
+}
+
+function normalizeUnresolvedDatabases(values: unknown[]): UnresolvedDatabase[] {
+  return values.flatMap((value) => {
+    if (!value || typeof value !== "object") return [];
+    const item = value as Partial<UnresolvedDatabase>;
+    const database = item.database;
+    if (
+      typeof item.runId !== "string" ||
+      !database ||
+      typeof database.name !== "string" ||
+      database.ephemeral !== true ||
+      database.cleanupStatus === "dropped"
+    )
+      return [];
+    return [
+      {
+        runId: item.runId,
+        database: {
+          name: database.name,
+          ephemeral: true,
+          ...(database.cleanupStatus === "drop_failed"
+            ? { cleanupStatus: "drop_failed" as const }
+            : {}),
+        },
+      },
+    ];
+  });
 }
 
 function migrateStateV2(previous: SupervisorStateV2): SupervisorState {

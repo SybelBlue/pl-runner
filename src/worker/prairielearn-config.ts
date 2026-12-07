@@ -10,6 +10,7 @@ export type PostgresCommandOptions = {
   env?: NodeJS.ProcessEnv;
   user?: string;
   timeoutMs?: number;
+  beforeCreate?: () => void | Promise<void>;
 };
 
 export type EffectiveConfig = {
@@ -54,21 +55,22 @@ export async function writeEffectivePrairieLearnConfig(options: {
   if (databaseName) config.postgresqlDatabase = databaseName;
   const postgresqlEnv: NodeJS.ProcessEnv = {};
   // Forward only explicit settings; leave unspecified libpq settings inherited.
-  for (const [key, variable] of [
-    ["postgresqlHost", "PGHOST"],
-    ["postgresqlPort", "PGPORT"],
-    ["postgresqlUser", "PGUSER"],
-    ["postgresqlPassword", "PGPASSWORD"],
-  ]) {
-    const value = config[key];
-    if (value == null) continue;
-    if (
-      typeof value !== "string" &&
-      !(key === "postgresqlPort" && typeof value === "number")
-    )
-      throw new Error(`invalid PrairieLearn connection setting: ${key}`);
-    postgresqlEnv[variable] = String(value);
-  }
+  if (options.isolatedDatabase !== "off")
+    for (const [key, variable] of [
+      ["postgresqlHost", "PGHOST"],
+      ["postgresqlPort", "PGPORT"],
+      ["postgresqlUser", "PGUSER"],
+      ["postgresqlPassword", "PGPASSWORD"],
+    ]) {
+      const value = config[key];
+      if (value == null) continue;
+      if (
+        typeof value !== "string" &&
+        !(key === "postgresqlPort" && typeof value === "number")
+      )
+        throw new Error(`invalid PrairieLearn connection setting: ${key}`);
+      postgresqlEnv[variable] = String(value);
+    }
 
   const configPath = path.join(options.runDir, "prairielearn-config.json");
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, {
@@ -83,19 +85,7 @@ export async function ensureIsolatedDatabase(
   options: PostgresCommandOptions = {},
 ): Promise<void> {
   const user = options.user?.trim() ? options.user : "postgres";
-  const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
-  const check = await runPostgresCommand(
-    "psql",
-    ["-U", user, "-d", "postgres", "-Atqc", query],
-    options,
-  );
-  if (check.status === 127)
-    throw new Error("isolated database requires the psql command");
-  if (check.status !== 0)
-    throw new Error(
-      check.stderr.trim() || "could not inspect PostgreSQL databases",
-    );
-  if (check.stdout.trim() === "1") return;
+  if (await databaseExists(databaseName, options)) return;
 
   logger.info(`creating isolated PostgreSQL database ${databaseName}...`);
   const create = await runPostgresCommand(
@@ -108,12 +98,7 @@ export async function ensureIsolatedDatabase(
     throw new Error("isolated database requires the createdb command");
 
   // A concurrent creator may have won the race. Verify before reporting failure.
-  const recheck = await runPostgresCommand(
-    "psql",
-    ["-U", user, "-d", "postgres", "-Atqc", query],
-    options,
-  );
-  if (recheck.status === 0 && recheck.stdout.trim() === "1") return;
+  if (await databaseExists(databaseName, options)) return;
   throw new Error(
     create.stderr.trim() ||
       `could not create PostgreSQL database ${databaseName}`,
@@ -133,8 +118,19 @@ export async function createEphemeralDatabase(
     throw new Error(
       dropTool.stderr.trim() || "could not inspect the dropdb command",
     );
+  const version = /\(PostgreSQL\)\s+(\d+)/.exec(dropTool.stdout);
+  if (!version || Number(version[1]) < 13)
+    throw new Error(
+      "ephemeral databases require PostgreSQL client tools 13 or newer for dropdb --force",
+    );
+  if (await databaseExists(databaseName, options))
+    throw new Error(
+      `ephemeral PostgreSQL database ${databaseName} already exists; refusing to reuse it`,
+    );
 
   logger.info(`creating ephemeral PostgreSQL database ${databaseName}...`);
+  // The server may commit creation before the client reports a timeout/error.
+  await options.beforeCreate?.();
   // Unlike persistent databases, an ephemeral database must never be reused.
   const create = await runPostgresCommand(
     "createdb",
@@ -148,6 +144,26 @@ export async function createEphemeralDatabase(
       create.stderr.trim() ||
         `could not create PostgreSQL database ${databaseName}`,
     );
+}
+
+async function databaseExists(
+  databaseName: string,
+  options: PostgresCommandOptions,
+): Promise<boolean> {
+  const user = options.user?.trim() ? options.user : "postgres";
+  const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
+  const check = await runPostgresCommand(
+    "psql",
+    ["-U", user, "-d", "postgres", "-X", "-Atqc", query],
+    options,
+  );
+  if (check.status === 127)
+    throw new Error("isolated database requires the psql command");
+  if (check.status !== 0)
+    throw new Error(
+      check.stderr.trim() || "could not inspect PostgreSQL databases",
+    );
+  return check.stdout.trim() === "1";
 }
 
 export async function dropEphemeralDatabase(

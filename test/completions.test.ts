@@ -41,4 +41,11 @@ test("Fish isolation completions are valid CLI arguments", async (t) => {
     );
   const positionals = await complete("pl run ");
   assert.ok(positionals.every((value) => !modes.includes(value)));
+  assert.ok(
+    (await complete("pl run --isolated-database --d")).includes("--detach"),
+  );
+  assert.equal(
+    parseArgs(["run", "--isolated-database", "--detach"]).detach,
+    true,
+  );
 });

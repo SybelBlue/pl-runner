@@ -136,6 +136,7 @@ export function App(): React.ReactElement {
   const [backendBusy, setBackendBusy] = useState(false);
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [backendPollError, setBackendPollError] = useState<string | null>(null);
   const [confirmCleanStop, setConfirmCleanStop] = useState(false);
   const [showDatabases, setShowDatabases] = useState(false);
   const [backendPollingPaused, setBackendPollingPaused] = useState(false);
@@ -199,12 +200,12 @@ export function App(): React.ReactElement {
         if (!cancelled) {
           setStatus(next);
           setConnected(true);
-          setBackendError(null);
+          setBackendPollError(null);
         }
       } catch (cause) {
         if (!cancelled) {
           setConnected(false);
-          setBackendError(
+          setBackendPollError(
             cause instanceof Error ? cause.message : String(cause),
           );
         }
@@ -366,6 +367,7 @@ export function App(): React.ReactElement {
     setConfirmCleanStop(false);
     setBackendMessage(null);
     setBackendError(null);
+    setBackendPollError(null);
     refreshGeneration.current += 1;
     try {
       if (action === "restart") {
@@ -648,6 +650,7 @@ export function App(): React.ReactElement {
         showDatabases={showDatabases}
         message={backendMessage}
         error={backendError}
+        pollError={backendPollError}
       />
     );
   }
@@ -775,6 +778,7 @@ export function BackendView({
   showDatabases = false,
   message,
   error,
+  pollError,
 }: {
   connected: boolean;
   status: SupervisorStatus | null;
@@ -783,6 +787,7 @@ export function BackendView({
   showDatabases?: boolean;
   message?: string | null;
   error?: string | null;
+  pollError?: string | null;
 }): React.ReactElement {
   return (
     <Box flexDirection="column">
@@ -830,6 +835,7 @@ export function BackendView({
       {busy ? <Text color="yellow">Updating backend…</Text> : null}
       {message ? <Text color="green">{message}</Text> : null}
       {error ? <Text color="red">{error}</Text> : null}
+      {pollError ? <Text color="red">{pollError}</Text> : null}
     </Box>
   );
 }

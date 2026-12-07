@@ -72,7 +72,11 @@ test(
           id: string;
           type: string;
         };
-        if (request.type === "backend.status" && ++polls === 1) {
+        if (request.type === "instance.stop") {
+          socket.end(
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "STOP_TIMEOUT", message: "clean stop timed out" } })}\n`,
+          );
+        } else if (request.type === "backend.status" && ++polls === 1) {
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "INTERNAL_ERROR", message: "transient status failure" } })}\n`,
           );
@@ -129,10 +133,23 @@ test(
       });
       assert.match(view.lastFrame() ?? "", /State: connected/);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
-      view.stdin.write("b");
+      status.instances[0]!.run!.state = "running";
+      view.stdin.write("x");
+      await waitUntil(() => /x confirm/.test(view?.lastFrame() ?? ""));
+      view.stdin.write("x");
       await waitUntil(() =>
-        /PrairieLearn Host Manager/.test(view?.lastFrame() ?? ""),
+        /clean stop timed out/.test(view?.lastFrame() ?? ""),
       );
+      const pollsAfterFailure = polls;
+      await waitUntil(
+        () =>
+          polls >= pollsAfterFailure + 2 &&
+          /State: connected/.test(view?.lastFrame() ?? ""),
+      );
+      assert.match(view.lastFrame() ?? "", /clean stop timed out/);
+      status.instances[0]!.run!.state = "stopped";
+      view.stdin.write("b");
+      await waitUntil(() => /⌫\/Del delete/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\u007f");
       await waitUntil(() =>
         /persistent databases are kept/.test(view?.lastFrame() ?? ""),

@@ -37,7 +37,7 @@ export type LaunchControl = {
     phase: string,
   ) => void;
   onFailure?: (code: string, message: string) => void;
-  onDatabase?: (database: RunDatabase | null) => void;
+  onDatabase?: (database: RunDatabase | null) => void | Promise<void>;
 };
 
 export type LaunchRuntime = {
@@ -193,20 +193,20 @@ export async function launchRun(
         env: { ...databaseEnv, ...effective.postgresqlEnv },
         user: effective.postgresqlEnv.PGUSER,
       };
-      launchEnv = {
-        ...launchEnv,
-        ...effective.postgresqlEnv,
-        PL_CONFIG_PATH: effective.path,
-      };
+      launchEnv = { ...launchEnv, PL_CONFIG_PATH: effective.path };
       if (effective.databaseName) {
         try {
           if (config.isolated_database === "ephemeral") {
-            await createEphemeralDatabase(
-              effective.databaseName,
-              logger,
-              databaseOptions,
-            );
-            ephemeralDatabase = effective.databaseName;
+            await createEphemeralDatabase(effective.databaseName, logger, {
+              ...databaseOptions,
+              beforeCreate: async () => {
+                ephemeralDatabase = effective.databaseName!;
+                await control.onDatabase?.({
+                  name: ephemeralDatabase,
+                  ephemeral: true,
+                });
+              },
+            });
           } else {
             await ensureIsolatedDatabase(
               effective.databaseName,
@@ -222,14 +222,15 @@ export async function launchRun(
           return 1;
         }
       }
-      control.onDatabase?.(
-        effective.databaseName
-          ? {
-              name: effective.databaseName,
-              ephemeral: config.isolated_database === "ephemeral",
-            }
-          : null,
-      );
+      if (config.isolated_database !== "ephemeral")
+        await control.onDatabase?.(
+          effective.databaseName
+            ? {
+                name: effective.databaseName,
+                ephemeral: false,
+              }
+            : null,
+        );
     }
 
     let rebuild =
@@ -296,7 +297,7 @@ export async function launchRun(
     if (ephemeralDatabase) {
       try {
         await dropEphemeralDatabase(ephemeralDatabase, logger, databaseOptions);
-        control.onDatabase?.({
+        await control.onDatabase?.({
           name: ephemeralDatabase,
           ephemeral: true,
           cleanupStatus: "dropped",
@@ -305,7 +306,7 @@ export async function launchRun(
         logger.warn(
           `could not drop ephemeral PostgreSQL database ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
         );
-        control.onDatabase?.({
+        await control.onDatabase?.({
           name: ephemeralDatabase,
           ephemeral: true,
           cleanupStatus: "drop_failed",

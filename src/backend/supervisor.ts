@@ -266,9 +266,20 @@ export class Supervisor {
     input: BackendPayload<"instance.restart">,
   ): Promise<BackendResult<"instance.restart">> {
     const token = new AbortController();
+    const deadline = this.dependencies.now().getTime() + RUN_STOP_TIMEOUT_MS;
+    const remaining = () =>
+      Math.max(0, deadline - this.dependencies.now().getTime());
+    const checkDeadline = () => {
+      if (remaining() === 0)
+        throw new SupervisorError(
+          "STOP_TIMEOUT",
+          "restart deadline expired while waiting for the supervisor or cleanup; no replacement was started",
+        );
+    };
     try {
       const current = await this.enqueue(async () => {
         await this.refreshUnlocked();
+        checkDeadline();
         const instance = this.requireInstance(input.instanceId);
         if (this.pendingRestarts.has(instance.id)) {
           throw new SupervisorError(
@@ -295,7 +306,7 @@ export class Supervisor {
       if (current.active) {
         await this.dependencies.workers.waitForTerminal(
           current.runDir,
-          RUN_STOP_TIMEOUT_MS,
+          remaining(),
           token.signal,
         );
       }
@@ -307,6 +318,7 @@ export class Supervisor {
           );
         }
         await this.refreshUnlocked();
+        checkDeadline();
         const instance = this.requireInstance(input.instanceId);
         if (instance.currentRun?.runId !== current.runId) {
           throw new SupervisorError(
@@ -320,7 +332,7 @@ export class Supervisor {
             `instance ${instance.name} is still stopping after ${RUN_STOP_TIMEOUT_MS / 1000}s; cleanup may still be running, retry restart once it finishes`,
           );
         }
-        return this.startUnlocked(input);
+        return this.startUnlocked(input, deadline);
       });
     } finally {
       if (this.pendingRestarts.get(input.instanceId) === token)
@@ -489,6 +501,7 @@ export class Supervisor {
   private async startUnlocked(
     input:
       BackendPayload<"instance.start"> | BackendPayload<"instance.restart">,
+    deadline?: number,
   ): Promise<RunRecord> {
     const instance = this.requireInstance(input.instanceId);
     if (instance.currentRun && isActive(instance.currentRun.state))
@@ -503,8 +516,27 @@ export class Supervisor {
         },
       );
     }
+    if (deadline !== undefined && this.dependencies.now().getTime() >= deadline)
+      throw new SupervisorError(
+        "STOP_TIMEOUT",
+        "restart deadline expired before preparing the replacement",
+      );
 
-    if (instance.currentRun) instance.history.push(instance.currentRun.runId);
+    if (instance.currentRun) {
+      const previous = instance.currentRun;
+      if (
+        previous.database?.ephemeral &&
+        previous.database.cleanupStatus !== "dropped"
+      ) {
+        const unresolved = instance.unresolvedDatabases ?? [];
+        if (!unresolved.some((item) => item.runId === previous.runId))
+          instance.unresolvedDatabases = [
+            ...unresolved,
+            { runId: previous.runId, database: { ...previous.database } },
+          ];
+      }
+      instance.history.push(previous.runId);
+    }
     const runId = this.dependencies.createId();
     const location = await this.dependencies.persistence.prepareRun(runId);
     const now = this.nowIso();
@@ -541,6 +573,18 @@ export class Supervisor {
     await this.dependencies.persistence.prune(this.state, 5);
     await this.dependencies.persistence.save(this.state);
 
+    if (
+      deadline !== undefined &&
+      this.dependencies.now().getTime() >= deadline
+    ) {
+      record.state = "failed";
+      record.exitCode = 1;
+      record.errorCode = "STOP_TIMEOUT";
+      record.errorMessage = "restart deadline expired before worker startup";
+      record.updatedAt = this.nowIso();
+      await this.dependencies.persistence.save(this.state);
+      throw new SupervisorError("STOP_TIMEOUT", record.errorMessage);
+    }
     record.pid = this.dependencies.workers.spawn(location.requestFile);
     record.updatedAt = this.nowIso();
     instance.currentRun = record;

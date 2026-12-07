@@ -71,5 +71,8 @@ export function instanceStatus(instance: InstanceRecord): InstanceStatus {
     name: instance.name,
     config: instance.config,
     run: instance.currentRun,
+    ...(instance.unresolvedDatabases?.length
+      ? { unresolvedDatabases: instance.unresolvedDatabases }
+      : {}),
   };
 }

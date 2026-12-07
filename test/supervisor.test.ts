@@ -14,6 +14,7 @@ import type {
   WorkerState,
 } from "../src/core/types.ts";
 import { RUN_STOP_TIMEOUT_MS } from "../src/core/instances.ts";
+import { formatDatabaseDetails } from "../src/core/database.ts";
 
 const dockerConfig = (port: number): LaunchConfig => ({
   mode: "docker",
@@ -110,7 +111,7 @@ async function createHarness(
         if (!id) throw new Error("test ID sequence exhausted");
         return id;
       },
-      now: () => new Date(now++),
+      now: extra.now ?? (() => new Date(now++)),
       packageVersion: () => "test",
     },
   );
@@ -272,7 +273,7 @@ test("restart waits for cleanup and reports a timeout instead of returning the o
     workers: {
       waitForTerminal: async (runDir, timeoutMs) => {
         assert.equal(runDir, record.runDir);
-        assert.equal(timeoutMs, RUN_STOP_TIMEOUT_MS);
+        assert.ok(timeoutMs <= RUN_STOP_TIMEOUT_MS);
         assert.ok(timeoutMs > 20_000);
         const workerState = {
           ...record,
@@ -454,6 +455,165 @@ test("slow restarts leave the queue available and respect later stop or shutdown
       }
     });
   }
+});
+
+test("restart budgets include time spent queued and never start a late replacement", async () => {
+  let now = Date.parse("2026-01-01T00:00:10.000Z");
+  const record = runRecord(
+    "instance-1",
+    "run-1",
+    "running",
+    new Date(now).toISOString(),
+  );
+  const state: SupervisorState = {
+    schemaVersion: 4,
+    migratedLegacyConfig: true,
+    instances: [instanceRecord("instance-1", record)],
+  };
+  let entered!: () => void;
+  let release!: () => void;
+  let blocked = true;
+  let stops = 0;
+  const loading = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const harness = await createHarness(state, ["new-run"], {
+    now: () => new Date(now),
+    persistence: {
+      loadWorker: async () => {
+        if (blocked) {
+          entered();
+          await gate;
+          blocked = false;
+        }
+        return { ...record, updatedAt: new Date(now).toISOString() };
+      },
+    },
+    workers: {
+      request: async (_socket, type) => {
+        if (type === "worker.stop") stops += 1;
+        return { ...record, updatedAt: new Date(now).toISOString() };
+      },
+    },
+  });
+  const refreshing = harness.supervisor.status();
+  await loading;
+  const restarting = harness.supervisor.restartInstance({
+    instanceId: "instance-1",
+  });
+  now += RUN_STOP_TIMEOUT_MS + 1;
+  release();
+  await refreshing;
+  await assert.rejects(restarting, /restart deadline expired/);
+  assert.equal(stops, 0);
+  assert.equal(harness.writtenRequests.length, 0);
+
+  const afterWait = await createHarness(state, ["new-run"], {
+    now: () => new Date(now),
+    workers: {
+      waitForTerminal: async () => {
+        now += RUN_STOP_TIMEOUT_MS + 1;
+        const stopped: WorkerState = { ...record, state: "stopped" };
+        afterWait.workerStates.set(record.runDir, stopped);
+        return stopped;
+      },
+    },
+  });
+  await assert.rejects(
+    afterWait.supervisor.restartInstance({ instanceId: "instance-1" }),
+    /restart deadline expired/,
+  );
+  assert.equal(afterWait.writtenRequests.length, 0);
+  const stoppedRecord = {
+    ...record,
+    state: "failed" as const,
+    updatedAt: new Date(now).toISOString(),
+  };
+  const setupState: SupervisorState = {
+    schemaVersion: 4,
+    migratedLegacyConfig: true,
+    instances: [instanceRecord("instance-1", stoppedRecord)],
+  };
+  let spawns = 0;
+  const duringSetup = await createHarness(setupState, ["late-run"], {
+    now: () => new Date(now),
+    persistence: {
+      prepareRun: async (runId) => {
+        now += RUN_STOP_TIMEOUT_MS + 1;
+        return {
+          runDir: `/runs/${runId}`,
+          workerSocket: `/sockets/${runId}`,
+          requestFile: `/runs/${runId}/request.json`,
+        };
+      },
+    },
+    workers: {
+      spawn: () => {
+        spawns += 1;
+        return 1;
+      },
+    },
+  });
+  await assert.rejects(
+    duringSetup.supervisor.restartInstance({ instanceId: "instance-1" }),
+    /restart deadline expired before worker startup/,
+  );
+  assert.equal(spawns, 0);
+  assert.equal(setupState.instances[0]?.currentRun?.state, "failed");
+  assert.equal(setupState.instances[0]?.currentRun?.errorCode, "STOP_TIMEOUT");
+});
+
+test("unresolved ephemeral databases remain visible after later runs and history pruning", async () => {
+  const record = runRecord(
+    "instance-1",
+    "old-run",
+    "stopped",
+    "2026-01-01T00:00:10.000Z",
+  );
+  record.database = {
+    name: "prairielearn_failed_drop",
+    ephemeral: true,
+    cleanupStatus: "drop_failed",
+  };
+  const state: SupervisorState = {
+    schemaVersion: 4,
+    migratedLegacyConfig: true,
+    instances: [instanceRecord("instance-1", record)],
+  };
+  const harness = await createHarness(state, ["next-run", "third-run"], {
+    persistence: {
+      prune: async (saved) => {
+        saved.instances[0]!.history = [];
+      },
+    },
+  });
+  const next = await harness.supervisor.startInstance({
+    instanceId: "instance-1",
+  });
+  harness.workerStates.set(next.runDir, {
+    ...next,
+    state: "stopped",
+    database: { name: "prairielearn_unknown_drop", ephemeral: true },
+  });
+  await harness.supervisor.startInstance({ instanceId: "instance-1" });
+  const status = await harness.supervisor.status();
+  assert.deepEqual(state.instances[0]?.history, []);
+  assert.equal(status.instances[0]?.unresolvedDatabases?.length, 2);
+  assert.match(
+    formatDatabaseDetails(status.instances[0]!),
+    /prairielearn_failed_drop.*drop failed.*previous run old-run/,
+  );
+  assert.match(
+    formatDatabaseDetails(status.instances[0]!),
+    /prairielearn_unknown_drop.*cleanup unknown.*previous run next-run/,
+  );
+  assert.deepEqual(
+    harness.saved.at(-1)?.instances[0]?.unresolvedDatabases,
+    status.instances[0]?.unresolvedDatabases,
+  );
 });
 
 function instanceRecord(id: string, currentRun: RunRecord): InstanceRecord {

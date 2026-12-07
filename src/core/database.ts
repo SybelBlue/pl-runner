@@ -12,6 +12,16 @@ export function migrateDatabaseIsolation(value: unknown): DatabaseIsolation {
 }
 
 export function formatDatabaseDetails(instance: InstanceStatus): string {
+  const previous = (instance.unresolvedDatabases ?? [])
+    .filter((item) => item.runId !== instance.run?.runId)
+    .map(
+      ({ runId, database }) =>
+        `${instance.name}: ${database.name} (ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId})`,
+    );
+  return [formatCurrentDatabase(instance), ...previous].join("\n");
+}
+
+function formatCurrentDatabase(instance: InstanceStatus): string {
   const run = instance.run;
   const config = run?.config ?? instance.config;
   const state = run?.state ?? "stopped";

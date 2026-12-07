@@ -152,7 +152,7 @@ export async function runWorker(requestPath: string): Promise<number> {
       failureMessage = message;
     },
     onDatabase(database) {
-      void persist({ database });
+      return persist({ database });
     },
   };
 
