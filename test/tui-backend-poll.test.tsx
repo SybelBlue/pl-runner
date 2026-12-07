@@ -61,6 +61,7 @@ test(
       ],
     };
     let polls = 0;
+    let failStatusPolls = true;
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -72,11 +73,12 @@ test(
           id: string;
           type: string;
         };
+        if (request.type === "backend.status") polls += 1;
         if (request.type === "instance.stop") {
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "STOP_TIMEOUT", message: "clean stop timed out" } })}\n`,
           );
-        } else if (request.type === "backend.status" && ++polls === 1) {
+        } else if (request.type === "backend.status" && failStatusPolls) {
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "INTERNAL_ERROR", message: "transient status failure" } })}\n`,
           );
@@ -122,6 +124,8 @@ test(
         );
       });
       assert.match(view.lastFrame() ?? "", /backend not connected/);
+      // Keep the failure active until React has rendered it, then recover.
+      failStatusPolls = false;
       await waitUntil(() => {
         const frame = view?.lastFrame() ?? "";
         return (
