@@ -110,15 +110,23 @@ test(
       view.stdin.write("b");
       await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
       view.stdin.write("d");
-      await waitUntil(() =>
-        /transient status failure/.test(view?.lastFrame() ?? ""),
-      );
+      await waitUntil(() => {
+        const frame = view?.lastFrame() ?? "";
+        return (
+          /transient status failure/.test(frame) &&
+          /backend not connected/.test(frame)
+        );
+      });
       assert.match(view.lastFrame() ?? "", /backend not connected/);
-      await waitUntil(
-        () =>
+      await waitUntil(() => {
+        const frame = view?.lastFrame() ?? "";
+        return (
           polls >= 2 &&
-          /prairielearn_scratch_test/.test(view?.lastFrame() ?? ""),
-      );
+          /prairielearn_scratch_test/.test(frame) &&
+          /State: connected/.test(frame) &&
+          !/transient status failure/.test(frame)
+        );
+      });
       assert.match(view.lastFrame() ?? "", /State: connected/);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       view.stdin.write("b");
