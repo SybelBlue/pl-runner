@@ -304,7 +304,7 @@ if [ "$1" = "remote" ]; then echo 'origin https://github.com/PrairieLearn/Prairi
 exit 0
 `,
       pnpm: "#!/bin/sh\nexit 0\n",
-      psql: "#!/bin/sh\nexit 0\n",
+      psql: '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
       uv: "#!/bin/sh\nexit 0\n",
       "redis-cli": `#!/bin/sh
 case "$1" in

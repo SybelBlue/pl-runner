@@ -294,26 +294,36 @@ export async function launchRun(
     logger.error(error instanceof Error ? error.message : String(error));
     return 1;
   } finally {
-    if (ephemeralDatabase) {
-      try {
-        await dropEphemeralDatabase(ephemeralDatabase, logger, databaseOptions);
-        await control.onDatabase?.({
-          name: ephemeralDatabase,
-          ephemeral: true,
-          cleanupStatus: "dropped",
-        });
-      } catch (error) {
-        logger.warn(
-          `could not drop ephemeral PostgreSQL database ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        await control.onDatabase?.({
-          name: ephemeralDatabase,
-          ephemeral: true,
-          cleanupStatus: "drop_failed",
-        });
+    try {
+      if (ephemeralDatabase) {
+        let cleanupStatus: RunDatabase["cleanupStatus"] = "dropped";
+        try {
+          await dropEphemeralDatabase(
+            ephemeralDatabase,
+            logger,
+            databaseOptions,
+          );
+        } catch (error) {
+          cleanupStatus = "drop_failed";
+          logger.warn(
+            `could not drop ephemeral PostgreSQL database ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        try {
+          await control.onDatabase?.({
+            name: ephemeralDatabase,
+            ephemeral: true,
+            cleanupStatus,
+          });
+        } catch (error) {
+          logger.warn(
+            `could not save database cleanup status for ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
+    } finally {
+      if (cleanup) await cleanup();
     }
-    if (cleanup) await cleanup();
   }
 }
 

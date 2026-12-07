@@ -123,6 +123,13 @@ export async function createEphemeralDatabase(
     throw new Error(
       "ephemeral databases require PostgreSQL client tools 13 or newer for dropdb --force",
     );
+  const serverVersion = Number(
+    await queryPostgres("SHOW server_version_num", options),
+  );
+  if (!Number.isInteger(serverVersion) || serverVersion < 130000)
+    throw new Error(
+      "ephemeral databases require a PostgreSQL server 13 or newer for dropdb --force",
+    );
   if (await databaseExists(databaseName, options))
     throw new Error(
       `ephemeral PostgreSQL database ${databaseName} already exists; refusing to reuse it`,
@@ -150,8 +157,15 @@ async function databaseExists(
   databaseName: string,
   options: PostgresCommandOptions,
 ): Promise<boolean> {
-  const user = options.user?.trim() ? options.user : "postgres";
   const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
+  return (await queryPostgres(query, options)) === "1";
+}
+
+async function queryPostgres(
+  query: string,
+  options: PostgresCommandOptions,
+): Promise<string> {
+  const user = options.user?.trim() ? options.user : "postgres";
   const check = await runPostgresCommand(
     "psql",
     ["-U", user, "-d", "postgres", "-X", "-Atqc", query],
@@ -163,7 +177,7 @@ async function databaseExists(
     throw new Error(
       check.stderr.trim() || "could not inspect PostgreSQL databases",
     );
-  return check.stdout.trim() === "1";
+  return check.stdout.trim();
 }
 
 export async function dropEphemeralDatabase(

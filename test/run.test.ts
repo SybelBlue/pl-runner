@@ -285,7 +285,7 @@ exit 1
   }
 });
 
-test("branch worktrees use stable s3rver storage and clean up after a drop failure", async () => {
+test("branch worktrees clean up even when saving database cleanup status fails", async (t) => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "pl-run-s3rver-test-"),
   );
@@ -294,7 +294,6 @@ test("branch worktrees use stable s3rver storage and clean up after a drop failu
   const marker = path.join(directory, "s3rver-link");
   const supportMarker = path.join(directory, "support-path");
   const runDir = path.join(directory, "run");
-  const warnings: string[] = [];
   await Promise.all([fs.mkdir(bin), fs.mkdir(project), fs.mkdir(runDir)]);
   await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
   await execFile("git", ["init", "-b", "main"], { cwd: project });
@@ -329,12 +328,16 @@ exit 0
   await fs.writeFile(path.join(bin, "createdb"), "#!/bin/sh\nexit 0\n", {
     mode: 0o755,
   });
-  await fs.writeFile(path.join(bin, "psql"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o755,
-  });
+  await fs.writeFile(
+    path.join(bin, "psql"),
+    '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
+    {
+      mode: 0o755,
+    },
+  );
   await fs.writeFile(
     path.join(bin, "dropdb"),
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nexit 23\n',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nexit "$DROP_STATUS"\n',
     { mode: 0o755 },
   );
   await fs.chmod(path.join(bin, "make"), 0o755);
@@ -342,38 +345,67 @@ exit 0
   const previousPath = process.env.PATH;
   process.env.PATH = `${bin}:${previousPath ?? ""}`;
   try {
-    assert.equal(
-      await launchRun(
-        {
-          ...baseConfig(project),
-          branch: "feature",
-          isolated_database: "ephemeral",
-          internet_available: false,
-        },
-        { ...logger, warn: (message) => warnings.push(message) },
-        false,
-        {},
-        {
-          instanceId: "instance-a",
-          runId: "branch-run",
-          runDir,
-          env: process.env,
-        },
-      ),
-      0,
-    );
-    assert.equal((await fs.readFile(supportMarker, "utf8")).trim(), project);
-    const [launchPath, stableTarget] = (await fs.readFile(marker, "utf8"))
-      .trim()
-      .split("\n");
-    assert.notEqual(launchPath, project);
-    assert.equal(stableTarget, path.join(project, "s3rver"));
-    assert.equal((await fs.stat(stableTarget)).isDirectory(), true);
-    await assert.rejects(fs.access(launchPath));
-    assert.match(
-      warnings.join("\n"),
-      /could not drop ephemeral.*dropdb exited with 23/,
-    );
+    for (const dropStatus of ["0", "23"]) {
+      await t.test(`dropdb exits ${dropStatus}`, async () => {
+        const warnings: string[] = [];
+        const databases: RunDatabase[] = [];
+        assert.equal(
+          await launchRun(
+            {
+              ...baseConfig(project),
+              branch: "feature",
+              isolated_database: "ephemeral",
+              internet_available: false,
+            },
+            { ...logger, warn: (message) => warnings.push(message) },
+            false,
+            {
+              onDatabase: async (database) => {
+                assert.ok(database);
+                databases.push(database);
+                if (database.cleanupStatus) throw new Error("state disk full");
+              },
+            },
+            {
+              instanceId: "instance-a",
+              runId: `branch-run-${dropStatus}`,
+              runDir,
+              env: { ...process.env, DROP_STATUS: dropStatus },
+            },
+          ),
+          0,
+        );
+        assert.equal(
+          (await fs.readFile(supportMarker, "utf8")).trim(),
+          project,
+        );
+        const [launchPath, stableTarget] = (await fs.readFile(marker, "utf8"))
+          .trim()
+          .split("\n");
+        assert.notEqual(launchPath, project);
+        assert.equal(stableTarget, path.join(project, "s3rver"));
+        assert.equal((await fs.stat(stableTarget)).isDirectory(), true);
+        await assert.rejects(fs.access(launchPath));
+        assert.equal(databases.length, 2);
+        assert.equal(databases[0]!.cleanupStatus, undefined);
+        assert.equal(
+          databases[1]!.cleanupStatus,
+          dropStatus === "0" ? "dropped" : "drop_failed",
+        );
+        assert.match(
+          warnings.join("\n"),
+          /could not save database cleanup status.*state disk full/,
+        );
+        if (dropStatus === "0") {
+          assert.doesNotMatch(warnings.join("\n"), /could not drop ephemeral/);
+        } else {
+          assert.match(
+            warnings.join("\n"),
+            /could not drop ephemeral.*dropdb exited with 23/,
+          );
+        }
+      });
+    }
   } finally {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
@@ -399,7 +431,7 @@ case "$3" in
     printf 'server-exited\\n' >> "$DB_CALLS"; exit "\${SERVER_STATUS:-0}" ;;
 esac
 `,
-    psql: '#!/bin/sh\nif [ "$DB_EXISTS" = 1 ]; then echo 1; fi\n',
+    psql: '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000; exit 0 ;; esac\nif [ "$DB_EXISTS" = 1 ]; then echo 1; fi\n',
     createdb: `#!/bin/sh
 printf 'create %s\\n' "$3" >> "$DB_CALLS"
 printf '%s\\n' "$2" >> "$DB_USERS"

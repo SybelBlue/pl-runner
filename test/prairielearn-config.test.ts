@@ -129,9 +129,13 @@ test("checks dropdb before creating an ephemeral database and reports command fa
       '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nprintf "dropped %s\\n" "$*" >> "$DB_CALLS"\nexit "${DROP_STATUS:-0}"\n',
     );
     await fs.chmod(path.join(directory, "dropdb"), 0o755);
-    await fs.writeFile(path.join(directory, "psql"), "#!/bin/sh\nexit 0\n", {
-      mode: 0o755,
-    });
+    await fs.writeFile(
+      path.join(directory, "psql"),
+      '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
+      {
+        mode: 0o755,
+      },
+    );
     await createEphemeralDatabase(name, logger, { env });
     await dropEphemeralDatabase(name, logger, { env });
     assert.equal(
@@ -258,6 +262,7 @@ test("only explicit connection settings override inherited PostgreSQL environmen
         `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
 printf '%s|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" "$*" >> "$DB_CALLS"
+case "$*" in *server_version_num*) echo 160000; exit 0 ;; esac
 if [ "$DB_EXISTS" = 1 ]; then echo 1; fi
 `,
         { mode: 0o755 },
@@ -281,7 +286,7 @@ if [ "$DB_EXISTS" = 1 ]; then echo 1; fi
       user: configured.postgresqlEnv.PGUSER,
     });
     const records = (await fs.readFile(calls, "utf8")).trim().split("\n");
-    assert.equal(records.length, 4);
+    assert.equal(records.length, 5);
     for (const record of records) {
       const [host, port, user, password, args] = record.split("|");
       assert.deepEqual(
@@ -308,6 +313,60 @@ if [ "$DB_EXISTS" = 1 ]; then echo 1; fi
   }
 });
 
+test("modern client tools require a compatible server before creating an ephemeral database", async (t) => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-server-version-"),
+  );
+  const marker = path.join(directory, "created");
+  try {
+    await fs.writeFile(
+      path.join(directory, "dropdb"),
+      '#!/bin/sh\necho "dropdb (PostgreSQL) 16.0"\n',
+      { mode: 0o755 },
+    );
+    await fs.writeFile(
+      path.join(directory, "psql"),
+      '#!/bin/sh\ncase "$*" in *server_version_num*) printf "%s\\n" "$SERVER_VERSION" ;; esac\n',
+      { mode: 0o755 },
+    );
+    await fs.writeFile(
+      path.join(directory, "createdb"),
+      '#!/bin/sh\nprintf created > "$CREATE_MARKER"\n',
+      { mode: 0o755 },
+    );
+    for (const version of ["120022", "invalid", "130000"]) {
+      await t.test(version, async () => {
+        let registered = false;
+        const operation = createEphemeralDatabase(
+          "prairielearn_server_version",
+          logger,
+          {
+            env: {
+              PATH: directory,
+              SERVER_VERSION: version,
+              CREATE_MARKER: marker,
+            },
+            beforeCreate: () => {
+              registered = true;
+            },
+          },
+        );
+        if (version === "130000") {
+          await operation;
+          assert.equal(registered, true);
+          assert.equal(await fs.readFile(marker, "utf8"), "created");
+        } else {
+          await assert.rejects(operation, /server 13 or newer/);
+          assert.equal(registered, false);
+          await assert.rejects(fs.access(marker));
+        }
+      });
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test(
   "PostgreSQL setup and cleanup commands have a kill deadline",
   { timeout: 10_000 },
@@ -319,6 +378,7 @@ test(
     const script = (command: string) => `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
 printf '%s\\n' "$PGCONNECT_TIMEOUT" >> "$CONNECT_TIMEOUTS"
+case "$*" in *server_version_num*) echo 160000; exit 0 ;; esac
 if [ "$HANG_COMMAND" = "${command}" ]; then
   trap '' TERM
   sleep 30
@@ -360,7 +420,7 @@ exit 0
       );
       assert.equal(
         await fs.readFile(env.CONNECT_TIMEOUTS, "utf8"),
-        "5\n".repeat(4),
+        "5\n".repeat(5),
       );
     } finally {
       await fs.rm(directory, { recursive: true, force: true });
