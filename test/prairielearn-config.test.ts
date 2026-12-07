@@ -120,7 +120,7 @@ test("checks dropdb before creating an ephemeral database and reports command fa
   await fs.chmod(path.join(directory, "createdb"), 0o755);
   try {
     await assert.rejects(
-      createEphemeralDatabase(name, logger, env),
+      createEphemeralDatabase(name, logger, { env }),
       /requires the dropdb command/,
     );
     await assert.rejects(fs.access(calls));
@@ -129,19 +129,21 @@ test("checks dropdb before creating an ephemeral database and reports command fa
       '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\nprintf "dropped %s\\n" "$*" >> "$DB_CALLS"\nexit "${DROP_STATUS:-0}"\n',
     );
     await fs.chmod(path.join(directory, "dropdb"), 0o755);
-    await createEphemeralDatabase(name, logger, env);
-    await dropEphemeralDatabase(name, logger, env);
+    await createEphemeralDatabase(name, logger, { env });
+    await dropEphemeralDatabase(name, logger, { env });
     assert.equal(
       await fs.readFile(calls, "utf8"),
       `created -U postgres ${name}\ndropped -U postgres --if-exists --force ${name}\n`,
     );
     await assert.rejects(
-      dropEphemeralDatabase(name, logger, { ...env, DROP_STATUS: "23" }),
+      dropEphemeralDatabase(name, logger, {
+        env: { ...env, DROP_STATUS: "23" },
+      }),
       /dropdb exited with 23/,
     );
     await fs.rm(path.join(directory, "createdb"));
     await assert.rejects(
-      createEphemeralDatabase(name, logger, env),
+      createEphemeralDatabase(name, logger, { env }),
       /requires the createdb command/,
     );
   } finally {
@@ -239,21 +241,18 @@ echo 1
       ...configured.postgresqlEnv,
       DB_CALLS: calls,
     };
-    await ensureIsolatedDatabase(
-      configured.databaseName!,
-      logger,
-      connectionEnv,
-    );
-    await createEphemeralDatabase(
-      configured.databaseName!,
-      logger,
-      connectionEnv,
-    );
-    await dropEphemeralDatabase(
-      configured.databaseName!,
-      logger,
-      connectionEnv,
-    );
+    await ensureIsolatedDatabase(configured.databaseName!, logger, {
+      env: connectionEnv,
+      user: configured.postgresqlEnv.PGUSER,
+    });
+    await createEphemeralDatabase(configured.databaseName!, logger, {
+      env: connectionEnv,
+      user: configured.postgresqlEnv.PGUSER,
+    });
+    await dropEphemeralDatabase(configured.databaseName!, logger, {
+      env: connectionEnv,
+      user: configured.postgresqlEnv.PGUSER,
+    });
     const records = (await fs.readFile(calls, "utf8")).trim().split("\n");
     assert.equal(records.length, 3);
     for (const record of records) {
@@ -270,10 +269,77 @@ echo 1
       assert.match(args, /^-U configured_user /);
       assert.doesNotMatch(args, /configured-test-password/);
     }
+    await ensureIsolatedDatabase(configured.databaseName!, logger, {
+      env: { ...connectionEnv, PGUSER: "shell_user" },
+    });
+    assert.match(
+      (await fs.readFile(calls, "utf8")).trim().split("\n").at(-1)!,
+      /\|-U postgres /,
+    );
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test(
+  "PostgreSQL setup and cleanup commands have a kill deadline",
+  { timeout: 10_000 },
+  async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), "pl-pg-timeout-"),
+    );
+    const name = "prairielearn_timeout_test";
+    const script = (command: string) => `#!/bin/sh
+if [ "$1" = "--version" ]; then exit 0; fi
+printf '%s\\n' "$PGCONNECT_TIMEOUT" >> "$CONNECT_TIMEOUTS"
+if [ "$HANG_COMMAND" = "${command}" ]; then
+  trap '' TERM
+  sleep 30
+fi
+exit 0
+`;
+    try {
+      for (const command of ["psql", "createdb", "dropdb"]) {
+        await fs.writeFile(path.join(directory, command), script(command), {
+          mode: 0o755,
+        });
+      }
+      const env = {
+        ...process.env,
+        PGCONNECT_TIMEOUT: "5",
+        PATH: `${directory}:${process.env.PATH ?? ""}`,
+        CONNECT_TIMEOUTS: path.join(directory, "timeouts"),
+      };
+      await assert.rejects(
+        ensureIsolatedDatabase(name, logger, {
+          env: { ...env, HANG_COMMAND: "psql" },
+          timeoutMs: 1000,
+        }),
+        /psql timed out/,
+      );
+      await assert.rejects(
+        createEphemeralDatabase(name, logger, {
+          env: { ...env, HANG_COMMAND: "createdb" },
+          timeoutMs: 1000,
+        }),
+        /createdb timed out/,
+      );
+      await assert.rejects(
+        dropEphemeralDatabase(name, logger, {
+          env: { ...env, HANG_COMMAND: "dropdb" },
+          timeoutMs: 1000,
+        }),
+        /dropdb timed out/,
+      );
+      assert.equal(
+        await fs.readFile(env.CONNECT_TIMEOUTS, "utf8"),
+        "5\n".repeat(3),
+      );
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test("creates a missing isolated database and reports missing PostgreSQL tools", async () => {
   const directory = await fs.mkdtemp(

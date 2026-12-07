@@ -12,6 +12,8 @@ import {
   dropEphemeralDatabase,
   ensureIsolatedDatabase,
   writeEffectivePrairieLearnConfig,
+  type EffectiveConfig,
+  type PostgresCommandOptions,
 } from "./prairielearn-config.js";
 import { startUpstreamWatch } from "./watch.js";
 import type {
@@ -106,7 +108,8 @@ export async function launchRun(
   let cleanup: (() => Promise<void>) | undefined;
   let ephemeralDatabase: string | undefined;
   let branchWorktree = false;
-  let databaseEnv = withoutVirtualEnv(runtime?.env);
+  const databaseEnv = withoutVirtualEnv(runtime?.env);
+  let databaseOptions: PostgresCommandOptions = { env: databaseEnv };
 
   try {
     if (config.isolated_database === "ephemeral" && !runtime) {
@@ -169,16 +172,27 @@ export async function launchRun(
     if (control.shouldStop?.()) return 130;
 
     if (runtime) {
-      const effective = await writeEffectivePrairieLearnConfig({
-        launchPath,
-        runDir: runtime.runDir,
-        instanceId: runtime.instanceId,
-        runId: runtime.runId,
-        port: config.port,
-        isolatedDatabase: config.isolated_database,
-        env: runtime.env,
-      });
-      databaseEnv = { ...databaseEnv, ...effective.postgresqlEnv };
+      let effective: EffectiveConfig;
+      try {
+        effective = await writeEffectivePrairieLearnConfig({
+          launchPath,
+          runDir: runtime.runDir,
+          instanceId: runtime.instanceId,
+          runId: runtime.runId,
+          port: config.port,
+          isolatedDatabase: config.isolated_database,
+          env: runtime.env,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        control.onFailure?.("INVALID_CONFIG", message);
+        logger.error(message);
+        return 1;
+      }
+      databaseOptions = {
+        env: { ...databaseEnv, ...effective.postgresqlEnv },
+        user: effective.postgresqlEnv.PGUSER,
+      };
       launchEnv = {
         ...launchEnv,
         ...effective.postgresqlEnv,
@@ -190,14 +204,14 @@ export async function launchRun(
             await createEphemeralDatabase(
               effective.databaseName,
               logger,
-              databaseEnv,
+              databaseOptions,
             );
             ephemeralDatabase = effective.databaseName;
           } else {
             await ensureIsolatedDatabase(
               effective.databaseName,
               logger,
-              databaseEnv,
+              databaseOptions,
             );
           }
         } catch (error) {
@@ -221,6 +235,7 @@ export async function launchRun(
     let rebuild =
       config.force_rebuild || (branchWorktree && config.internet_available);
     while (true) {
+      if (control.shouldStop?.()) return 130;
       if (rebuild) {
         const deps = await runMakeDeps(
           launchPath,
@@ -280,11 +295,21 @@ export async function launchRun(
   } finally {
     if (ephemeralDatabase) {
       try {
-        await dropEphemeralDatabase(ephemeralDatabase, logger, databaseEnv);
+        await dropEphemeralDatabase(ephemeralDatabase, logger, databaseOptions);
+        control.onDatabase?.({
+          name: ephemeralDatabase,
+          ephemeral: true,
+          cleanupStatus: "dropped",
+        });
       } catch (error) {
         logger.warn(
           `could not drop ephemeral PostgreSQL database ${ephemeralDatabase}: ${error instanceof Error ? error.message : String(error)}`,
         );
+        control.onDatabase?.({
+          name: ephemeralDatabase,
+          ephemeral: true,
+          cleanupStatus: "drop_failed",
+        });
       }
     }
     if (cleanup) await cleanup();

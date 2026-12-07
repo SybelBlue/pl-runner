@@ -226,6 +226,7 @@ function parsePayload<K extends BackendOperation>(
 }
 
 function writeResponse(socket: net.Socket, response: unknown): void {
+  if (socket.destroyed || socket.writableEnded) return;
   socket.write(`${JSON.stringify(response)}\n`);
 }
 

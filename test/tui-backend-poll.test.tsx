@@ -131,6 +131,7 @@ test(
       );
     } finally {
       view?.unmount();
+      await new Promise((resolve) => setTimeout(resolve, 100));
       if (server.listening)
         await new Promise<void>((resolve) => server.close(() => resolve()));
       if (previousRuntime === undefined)

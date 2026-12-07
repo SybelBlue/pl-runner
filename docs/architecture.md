@@ -43,7 +43,7 @@ The lifecycle is `stopped → preparing → starting → running → stopping �
 
 An explicit instance stop sends SIGINT to the active process group, SIGTERM after 10 seconds, and SIGKILL after 15 seconds. Closing a TUI or attached CLI only disconnects that client. Stopping or force-killing only the supervisor leaves the worker and PrairieLearn running. The backend manager's clean-stop action stops every active instance, waits for its worker and process group to exit, shuts down the supervisor, and exits the manager so a different runner version can start without inheriting managed processes.
 
-Terminal-state waits allow 60 seconds for shutdown, database removal, and worktree cleanup. Restart RPCs have a longer transport deadline so the supervisor can report a structured `STOP_TIMEOUT` if the old run remains active; restart never reports the old stopping run as a successful replacement. Clean stop leaves the backend running when a run fails to finish in time.
+Terminal-state waits allow 60 seconds for shutdown, database removal, and worktree cleanup. Restart requests stop the old run under the state queue, wait outside it, then reacquire the queue and revalidate before starting a replacement. Status and other instance operations remain responsive during that wait. Concurrent starts/restarts for the same instance report a conflict; a later explicit stop, configuration change, deletion, or backend shutdown cancels the pending replacement. Restart RPCs have a longer transport deadline so the supervisor can report a structured `STOP_TIMEOUT` if the old run remains active. Clean stop leaves the backend running when a run fails to finish in time.
 
 Workers write state atomically and append sequenced lifecycle/stdout/stderr events. A restarted supervisor reconciles every current record from worker state files and control sockets. Missing worker state for a previously active run becomes a typed recovery failure for that profile without affecting others. A host restart never automatically relaunches profiles.
 
@@ -53,13 +53,15 @@ Git workers write a private effective PrairieLearn config into the run directory
 
 - Runtime directories are mode `0700`; sockets and state files are mode `0600`.
 - Stale sockets are removed only when they are sockets owned by the current UID.
-- The v3 JSON state store uses atomic rename and leaves v2 JSON and legacy YAML sources untouched after migration.
+- The v4 JSON state store uses atomic rename, upgrades v3 records in place at the historical `state-v3.json` path, and leaves v2 JSON and legacy YAML sources untouched after migration. Keeping the path makes older builds reject schema v4 instead of misreading enum values as booleans.
 - Unknown isolation values in v2/v3 saved state produce a warning and default to `off`, preserving the other profiles and run records.
 - The event log sanitizes ANSI/OSC and other terminal control sequences before persistence.
 - Logs retain each profile's active run and five completed runs, bounded to 10 MiB per run. Profile deletion removes those run directories but does not delete persistent databases.
 - There is no network listener, remote client, cross-user access, elevation, or arbitrary shell-command endpoint.
 
-The runner forwards only explicit PostgreSQL connection fields from the merged config using standard `PG*` environment variables, including for cleanup. It retains inherited values for omitted settings and does not load PrairieLearn implementation modules or infer runtime-version defaults. The backend database panel continues polling after transient failures and restores its connected state when a request succeeds.
+The runner forwards only explicit PostgreSQL connection fields from the merged config using standard `PG*` environment variables, including for cleanup. PostgreSQL tools select the non-empty configured user or `postgres`, independent of inherited `PGUSER`; other omitted settings retain their environment fallbacks. The runner does not load PrairieLearn implementation modules or infer runtime-version defaults. PostgreSQL commands have a 10-second deadline that kills their process group, plus a default 5-second `PGCONNECT_TIMEOUT`. A failed or timed-out drop is recorded as `drop_failed`, while successful cleanup records `dropped`; this metadata is persisted before the terminal worker state. Invalid effective connection configuration reports `INVALID_CONFIG`.
+
+The backend database panel continues polling after transient failures and restores its connected state when a request succeeds. A deliberate backend kill pauses polling until the user restarts the backend or returns to the dashboard.
 
 ## Deliberate exclusions
 

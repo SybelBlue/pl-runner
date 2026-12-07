@@ -410,7 +410,10 @@ exit 0
         second.runId,
         "stopped",
       );
-      assert.deepEqual(stopped.instances[0]?.run?.database, nextDatabase);
+      assert.deepEqual(stopped.instances[0]?.run?.database, {
+        ...nextDatabase,
+        cleanupStatus: "dropped",
+      });
       assert.equal(
         await fs.readFile(callsFile, "utf8"),
         `create ${database.name}\ndrop ${database.name}\ncreate ${nextDatabase.name}\ndrop ${nextDatabase.name}\n`,

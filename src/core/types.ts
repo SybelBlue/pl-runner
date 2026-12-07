@@ -5,6 +5,7 @@ export type DatabaseIsolation = "off" | "persistent" | "ephemeral";
 export type RunDatabase = {
   name: string;
   ephemeral: boolean;
+  cleanupStatus?: "dropped" | "drop_failed";
 };
 
 export type RunOptions = {
@@ -106,7 +107,7 @@ export type InstanceRecord = {
 };
 
 export type SupervisorState = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   instances: InstanceRecord[];
   migratedLegacyConfig: boolean;
 };

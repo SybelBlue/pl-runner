@@ -138,6 +138,7 @@ export function App(): React.ReactElement {
   const [backendError, setBackendError] = useState<string | null>(null);
   const [confirmCleanStop, setConfirmCleanStop] = useState(false);
   const [showDatabases, setShowDatabases] = useState(false);
+  const [backendPollingPaused, setBackendPollingPaused] = useState(false);
 
   const refresh = async (preferredId = selectedId) => {
     const generation = ++refreshGeneration.current;
@@ -160,6 +161,7 @@ export function App(): React.ReactElement {
       setSelectedId(selected?.id ?? null);
       setEvents(nextEvents);
       setConnected(true);
+      setBackendPollingPaused(false);
       if (!errorCode) setError(null);
     } catch (cause) {
       if (generation !== refreshGeneration.current) return;
@@ -176,7 +178,13 @@ export function App(): React.ReactElement {
   }, [selectedId, errorCode, view]);
 
   useEffect(() => {
-    if (view !== "backend" || !showDatabases || backendBusy) return;
+    if (
+      view !== "backend" ||
+      !showDatabases ||
+      backendBusy ||
+      backendPollingPaused
+    )
+      return;
     let cancelled = false;
     let inFlight = false;
     const refreshDatabases = async () => {
@@ -210,7 +218,7 @@ export function App(): React.ReactElement {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [view, showDatabases, backendBusy]);
+  }, [view, showDatabases, backendBusy, backendPollingPaused]);
 
   useEffect(() => {
     if (view !== "config") return;
@@ -361,6 +369,7 @@ export function App(): React.ReactElement {
     refreshGeneration.current += 1;
     try {
       if (action === "restart") {
+        setBackendPollingPaused(false);
         const next = await restartBackend(status?.backend.pid);
         setStatus(next);
         setConnected(true);
@@ -375,6 +384,7 @@ export function App(): React.ReactElement {
         exit();
       } else {
         const result = await killBackend(status?.backend.pid);
+        setBackendPollingPaused(true);
         setStatus(null);
         setConnected(false);
         setBackendMessage(

@@ -285,7 +285,37 @@ test("backend database details show run snapshots and refresh after reconnection
       showDatabases
     />,
   );
-  assert.match(view.lastFrame() ?? "", /ephemeral; last run, stopped/);
+  assert.match(
+    view.lastFrame() ?? "",
+    /ephemeral; cleanup unknown; last run, stopped/,
+  );
+  for (const cleanupStatus of ["dropped", "drop_failed"] as const) {
+    view.rerender(
+      <BackendView
+        connected
+        status={{
+          ...status,
+          instances: [
+            {
+              ...instance,
+              run: {
+                ...instance.run!,
+                state: "stopped",
+                database: { ...instance.run!.database!, cleanupStatus },
+              },
+            },
+          ],
+        }}
+        showDatabases
+      />,
+    );
+    assert.match(
+      view.lastFrame() ?? "",
+      cleanupStatus === "dropped"
+        ? /ephemeral; dropped;/
+        : /ephemeral; drop failed;/,
+    );
+  }
   view.rerender(
     <BackendView
       connected

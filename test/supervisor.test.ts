@@ -128,7 +128,7 @@ async function createHarness(
 
 test("supervisor owns conflicts, lifecycle, retention, deletion, and run-pinned logs", async () => {
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     instances: [],
     migratedLegacyConfig: true,
   };
@@ -223,7 +223,7 @@ test("supervisor marks an unreachable durable worker as failed", async () => {
     "2026-01-01T00:00:00.000Z",
   );
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     migratedLegacyConfig: true,
     instances: [instanceRecord("instance-1", record)],
   };
@@ -261,7 +261,7 @@ test("restart waits for cleanup and reports a timeout instead of returning the o
     quiet: true,
   };
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     migratedLegacyConfig: true,
     instances: [
       { ...instanceRecord("instance-1", record), config: record.config },
@@ -313,7 +313,7 @@ test("a concurrent refresh cannot overwrite a queued profile mutation", async ()
     "2026-01-01T00:00:00.000Z",
   );
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     migratedLegacyConfig: true,
     instances: [instanceRecord("instance-1", record)],
   };
@@ -348,6 +348,112 @@ test("a concurrent refresh cannot overwrite a queued profile mutation", async ()
     status.instances.map((instance) => instance.name),
     ["alpha", "beta"],
   );
+});
+
+test("slow restarts leave the queue available and respect later stop or shutdown requests", async (t) => {
+  for (const action of ["finish", "stop", "shutdown"] as const) {
+    await t.test(action, async () => {
+      const first = runRecord(
+        "instance-1",
+        "run-1",
+        "running",
+        "2026-01-01T00:00:10.000Z",
+      );
+      const second = runRecord(
+        "instance-2",
+        "run-other",
+        "running",
+        "2026-01-01T00:00:10.000Z",
+      );
+      second.config = dockerConfig(3001);
+      const state: SupervisorState = {
+        schemaVersion: 4,
+        migratedLegacyConfig: true,
+        instances: [
+          instanceRecord("instance-1", first),
+          {
+            ...instanceRecord("instance-2", second),
+            name: "beta",
+            config: second.config,
+          },
+        ],
+      };
+      let started!: () => void;
+      let release!: () => void;
+      let signal: AbortSignal | undefined;
+      const waiting = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const harness = await createHarness(state, ["run-2"], {
+        workers: {
+          waitForTerminal: async (_directory, _timeout, abortSignal) => {
+            signal = abortSignal;
+            started();
+            await gate;
+            const stopped: WorkerState = { ...first, state: "stopped" };
+            harness.workerStates.set(first.runDir, stopped);
+            return stopped;
+          },
+        },
+      });
+      const restarting = harness.supervisor.restartInstance({
+        instanceId: "instance-1",
+      });
+      void restarting.catch(() => undefined);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await waiting;
+        const requests = Promise.all([
+          harness.supervisor.status(),
+          harness.supervisor.getInstance({ instanceId: "instance-1" }),
+          harness.supervisor.stopInstance({ instanceId: "instance-2" }),
+        ]);
+        const [status, selected, stopped] = await Promise.race([
+          requests,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("restart blocked the supervisor queue")),
+              1000,
+            );
+          }),
+        ]);
+        clearTimeout(timer);
+        assert.equal(status.instances[0]?.run?.state, "stopping");
+        assert.equal(selected.run?.runId, "run-1");
+        assert.equal(stopped?.state, "stopping");
+        await assert.rejects(
+          harness.supervisor.restartInstance({ instanceId: "instance-1" }),
+          (error: unknown) =>
+            error instanceof SupervisorError &&
+            error.code === "ACTIVE_INSTANCE_CONFLICT",
+        );
+        await assert.rejects(
+          harness.supervisor.startInstance({ instanceId: "instance-1" }),
+          (error: unknown) =>
+            error instanceof SupervisorError &&
+            error.code === "ACTIVE_INSTANCE_CONFLICT",
+        );
+        if (action === "stop")
+          await harness.supervisor.stopInstance({ instanceId: "instance-1" });
+        if (action === "shutdown") await harness.supervisor.shutdown();
+        assert.equal(signal?.aborted, action !== "finish");
+        release();
+        if (action === "finish")
+          assert.equal((await restarting).runId, "run-2");
+        else {
+          await assert.rejects(restarting, /restart was cancelled/);
+          assert.equal(harness.writtenRequests.length, 0);
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+        release();
+        await restarting.catch(() => undefined);
+      }
+    });
+  }
 });
 
 function instanceRecord(id: string, currentRun: RunRecord): InstanceRecord {

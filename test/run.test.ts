@@ -399,12 +399,14 @@ esac
     psql: "#!/bin/sh\necho 1\n",
     createdb: `#!/bin/sh
 printf 'create %s\\n' "$3" >> "$DB_CALLS"
+printf '%s\\n' "$2" >> "$DB_USERS"
 printf 'create|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
 if [ "\${CREATE_STATUS:-0}" != 0 ]; then echo 'database already exists' >&2; exit 1; fi
 `,
     dropdb: `#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
 printf 'drop %s\\n' "$5" >> "$DB_CALLS"
+printf '%s\\n' "$2" >> "$DB_USERS"
 printf 'drop|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
 exit "\${DROP_STATUS:-0}"
 `,
@@ -425,8 +427,22 @@ exit "\${DROP_STATUS:-0}"
     drop?: string;
     stop?: boolean;
     connection?: boolean;
+    invalid?: boolean;
+    emptyUser?: boolean;
   }> = [
     { name: "clean exit", mode: "ephemeral", status: 0 },
+    {
+      name: "empty configured user",
+      mode: "ephemeral",
+      emptyUser: true,
+      status: 0,
+    },
+    {
+      name: "invalid connection settings",
+      mode: "ephemeral",
+      invalid: true,
+      status: 1,
+    },
     {
       name: "configured connection",
       mode: "ephemeral",
@@ -467,7 +483,11 @@ exit "\${DROP_STATUS:-0}"
                   postgresqlUser: "configured_user",
                   postgresqlPassword: "test-password",
                 }
-              : {},
+              : scenario.invalid
+                ? { postgresqlPassword: 1234 }
+                : scenario.emptyUser
+                  ? { postgresqlUser: "" }
+                  : {},
           ),
         );
         await fs.writeFile(callsFile, "");
@@ -500,6 +520,7 @@ exit "\${DROP_STATUS:-0}"
             env: {
               ...process.env,
               DB_CALLS: callsFile,
+              DB_USERS: path.join(runDir, "users"),
               DB_CONNECTIONS: connections,
               PL_CONFIG_PATH: source,
               PGHOST: "inherited.host",
@@ -526,12 +547,26 @@ exit "\${DROP_STATUS:-0}"
               .join(""),
           );
         }
-        if (scenario.create) {
+        if (scenario.invalid) {
+          assert.equal(failure, "INVALID_CONFIG");
+          assert.equal(database, undefined);
+          assert.equal(calls, "");
+        } else if (scenario.create) {
           assert.equal(failure, "DATABASE_PREPARATION_FAILED");
           assert.equal(database, undefined);
           assert.doesNotMatch(calls, /drop /);
         } else if (scenario.mode === "ephemeral") {
           assert.ok(database?.ephemeral);
+          assert.equal(
+            database.cleanupStatus,
+            scenario.drop ? "drop_failed" : "dropped",
+          );
+          assert.equal(
+            await fs.readFile(path.join(runDir, "users"), "utf8"),
+            `${scenario.connection ? "configured_user" : "postgres"}\n`.repeat(
+              2,
+            ),
+          );
           const name = database.name;
           assert.match(name, /^prairielearn_/);
           assert.equal(

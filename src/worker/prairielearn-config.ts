@@ -6,6 +6,12 @@ import { runCommand } from "../system/process.js";
 import { expandHome } from "../system/path.js";
 import type { DatabaseIsolation, Logger } from "../core/types.js";
 
+export type PostgresCommandOptions = {
+  env?: NodeJS.ProcessEnv;
+  user?: string;
+  timeoutMs?: number;
+};
+
 export type EffectiveConfig = {
   path: string;
   databaseName: string | null;
@@ -74,13 +80,14 @@ export async function writeEffectivePrairieLearnConfig(options: {
 export async function ensureIsolatedDatabase(
   databaseName: string,
   logger: Logger,
-  env: NodeJS.ProcessEnv = process.env,
+  options: PostgresCommandOptions = {},
 ): Promise<void> {
+  const user = options.user?.trim() ? options.user : "postgres";
   const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
-  const check = await runCommand(
+  const check = await runPostgresCommand(
     "psql",
-    ["-U", env.PGUSER ?? "postgres", "-d", "postgres", "-Atqc", query],
-    { env },
+    ["-U", user, "-d", "postgres", "-Atqc", query],
+    options,
   );
   if (check.status === 127)
     throw new Error("isolated database requires the psql command");
@@ -91,20 +98,20 @@ export async function ensureIsolatedDatabase(
   if (check.stdout.trim() === "1") return;
 
   logger.info(`creating isolated PostgreSQL database ${databaseName}...`);
-  const create = await runCommand(
+  const create = await runPostgresCommand(
     "createdb",
-    ["-U", env.PGUSER ?? "postgres", databaseName],
-    { env },
+    ["-U", user, databaseName],
+    options,
   );
   if (create.status === 0) return;
   if (create.status === 127)
     throw new Error("isolated database requires the createdb command");
 
   // A concurrent creator may have won the race. Verify before reporting failure.
-  const recheck = await runCommand(
+  const recheck = await runPostgresCommand(
     "psql",
-    ["-U", env.PGUSER ?? "postgres", "-d", "postgres", "-Atqc", query],
-    { env },
+    ["-U", user, "-d", "postgres", "-Atqc", query],
+    options,
   );
   if (recheck.status === 0 && recheck.stdout.trim() === "1") return;
   throw new Error(
@@ -116,18 +123,23 @@ export async function ensureIsolatedDatabase(
 export async function createEphemeralDatabase(
   databaseName: string,
   logger: Logger,
-  env: NodeJS.ProcessEnv = process.env,
+  options: PostgresCommandOptions = {},
 ): Promise<void> {
-  const dropTool = await runCommand("dropdb", ["--version"], { env });
-  if (dropTool.status !== 0)
+  const user = options.user?.trim() ? options.user : "postgres";
+  const dropTool = await runPostgresCommand("dropdb", ["--version"], options);
+  if (dropTool.status === 127)
     throw new Error("ephemeral database requires the dropdb command");
+  if (dropTool.status !== 0)
+    throw new Error(
+      dropTool.stderr.trim() || "could not inspect the dropdb command",
+    );
 
   logger.info(`creating ephemeral PostgreSQL database ${databaseName}...`);
   // Unlike persistent databases, an ephemeral database must never be reused.
-  const create = await runCommand(
+  const create = await runPostgresCommand(
     "createdb",
-    ["-U", env.PGUSER ?? "postgres", databaseName],
-    { env },
+    ["-U", user, databaseName],
+    options,
   );
   if (create.status === 127)
     throw new Error("ephemeral database requires the createdb command");
@@ -141,16 +153,29 @@ export async function createEphemeralDatabase(
 export async function dropEphemeralDatabase(
   databaseName: string,
   logger: Logger,
-  env: NodeJS.ProcessEnv = process.env,
+  options: PostgresCommandOptions = {},
 ): Promise<void> {
+  const user = options.user?.trim() ? options.user : "postgres";
   logger.info(`dropping ephemeral PostgreSQL database ${databaseName}...`);
-  const drop = await runCommand(
+  const drop = await runPostgresCommand(
     "dropdb",
-    ["-U", env.PGUSER ?? "postgres", "--if-exists", "--force", databaseName],
-    { env },
+    ["-U", user, "--if-exists", "--force", databaseName],
+    options,
   );
   if (drop.status !== 0)
     throw new Error(drop.stderr.trim() || `dropdb exited with ${drop.status}`);
+}
+
+function runPostgresCommand(
+  command: string,
+  args: string[],
+  options: PostgresCommandOptions,
+) {
+  const env = options.env ?? process.env;
+  return runCommand(command, args, {
+    env: { ...env, PGCONNECT_TIMEOUT: env.PGCONNECT_TIMEOUT || "5" },
+    timeoutMs: options.timeoutMs ?? 10_000,
+  });
 }
 
 function isolatedDatabaseName(instanceId: string): string {

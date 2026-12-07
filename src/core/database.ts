@@ -19,5 +19,14 @@ export function formatDatabaseDetails(instance: InstanceStatus): string {
   if (config.mode !== "git" || config.isolated_database === "off")
     return `${instance.name}: not managed (${context})`;
   if (!run?.database) return `${instance.name}: unavailable (${context})`;
-  return `${instance.name}: ${run.database.name} (${run.database.ephemeral ? "ephemeral" : "persistent"}; ${context})`;
+  const lifetime = run.database.ephemeral ? "ephemeral" : "persistent";
+  const cleanup =
+    run.database.cleanupStatus === "dropped"
+      ? "; dropped"
+      : run.database.cleanupStatus === "drop_failed"
+        ? "; drop failed"
+        : run.database.ephemeral && !isActive(state)
+          ? "; cleanup unknown"
+          : "";
+  return `${instance.name}: ${run.database.name} (${lifetime}${cleanup}; ${context})`;
 }

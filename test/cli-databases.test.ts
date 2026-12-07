@@ -44,7 +44,11 @@ test("backend databases prints lifetimes, filters JSON, and leaves a stopped bac
     exitCode: 0,
     errorCode: null,
     errorMessage: null,
-    database: { name: "prairielearn_scratch_run_a", ephemeral: true },
+    database: {
+      name: "prairielearn_scratch_run_a",
+      ephemeral: true,
+      cleanupStatus: "dropped",
+    },
   };
   const persistent = { ...config, isolated_database: "persistent" as const };
   const status: SupervisorStatus = {
@@ -119,7 +123,7 @@ test("backend databases prints lifetimes, filters JSON, and leaves a stopped bac
     assert.equal(await main(["backend", "databases"]), 0);
     assert.match(
       output.join("\n"),
-      /Scratch: prairielearn_scratch_run_a \(ephemeral; last run, stopped\)/,
+      /Scratch: prairielearn_scratch_run_a \(ephemeral; dropped; last run, stopped\)/,
     );
     assert.match(
       output.join("\n"),

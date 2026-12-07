@@ -31,7 +31,7 @@ test("imports legacy YAML once and leaves it untouched", async () => {
       PRAIRIELEARN_PREVIOUS_CONFIG_FILE: legacy,
     };
     const first = await loadSupervisorState(env);
-    assert.equal(first.schemaVersion, 3);
+    assert.equal(first.schemaVersion, 4);
     assert.equal(first.instances.length, 1);
     assert.equal(first.instances[0]?.name, "default");
     assert.deepEqual(first.instances[0]?.config, {
@@ -87,7 +87,7 @@ test("migrates v2 Docker mappings into named v3 profiles", async () => {
     const state = await loadSupervisorState(env);
     assert.equal(state.instances[0]?.config.port, 3010);
     assert.equal(state.instances[0]?.name, "default");
-    assert.equal(state.schemaVersion, 3);
+    assert.equal(state.schemaVersion, 4);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -228,6 +228,15 @@ test("normalizes v3 profile and run isolation without losing database metadata",
       ["persistent", "off", "off", "ephemeral", "off", "off"],
     );
     assert.deepEqual(state.instances[3]?.currentRun?.database, database);
+    const saved = JSON.parse(
+      await fs.readFile(runtimePaths(env).stateFile, "utf8"),
+    ) as SupervisorState;
+    assert.equal(saved.schemaVersion, 4);
+    assert.deepEqual(saved.instances, state.instances);
+    assert.deepEqual(
+      (await loadSupervisorState(env)).instances,
+      state.instances,
+    );
     assert.equal(warnings.mock.calls.length, 4);
     assert.match(
       String(warnings.mock.calls[0]?.arguments[0]),
@@ -298,7 +307,7 @@ test("retains five completed runs per profile without pruning another profile", 
     ["b-1", "b-2"],
   ];
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     migratedLegacyConfig: true,
     instances: histories.map((history, index) => ({
       id: `instance-${index}`,

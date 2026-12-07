@@ -7,6 +7,7 @@ type RunCommandOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   input?: string;
+  timeoutMs?: number;
 };
 
 export function runCommand(
@@ -18,10 +19,19 @@ export function runCommand(
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: withoutVirtualEnv(options.env),
+      detached: options.timeoutMs !== undefined,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
+    let finished = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (result: CommandResult) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -33,15 +43,38 @@ export function runCommand(
     });
     child.on("error", (error) => {
       stderr += `${error.message}\n`;
-      resolve({ status: 127, stdout, stderr });
+      finish({ status: 127, stdout, stderr });
     });
     child.on("close", (code, signal) => {
-      resolve({
+      finish({
         status: signal ? signalStatus(signal) : (code ?? 1),
         stdout,
         stderr,
       });
     });
+    if (options.timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        if (child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* The process may already be gone. */
+            }
+          }
+        }
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish({
+          status: 124,
+          stdout,
+          stderr: `${stderr}\n${command} timed out after ${options.timeoutMs}ms`,
+        });
+      }, options.timeoutMs);
+    }
     if (options.input !== undefined) {
       child.stdin.end(options.input);
     } else {

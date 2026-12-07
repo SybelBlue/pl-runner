@@ -16,7 +16,7 @@ import type {
 } from "../core/types.js";
 
 const EMPTY_STATE: SupervisorState = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   instances: [],
   migratedLegacyConfig: false,
 };
@@ -37,10 +37,14 @@ export async function loadSupervisorState(
   try {
     const parsed = JSON.parse(
       await fs.readFile(paths.stateFile, "utf8"),
-    ) as Partial<SupervisorState>;
-    if (parsed.schemaVersion !== 3)
+    ) as Partial<Omit<SupervisorState, "schemaVersion">> & {
+      schemaVersion?: number;
+    };
+    if (parsed.schemaVersion !== 3 && parsed.schemaVersion !== 4)
       throw new Error("unsupported state version");
-    return normalizeStateV3(parsed);
+    const state = normalizeState(parsed);
+    if (parsed.schemaVersion === 3) await saveSupervisorState(state, env);
+    return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -184,7 +188,9 @@ function dockerHostPort(value: unknown): number | null {
   return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
-function normalizeStateV3(parsed: Partial<SupervisorState>): SupervisorState {
+function normalizeState(
+  parsed: Partial<Omit<SupervisorState, "schemaVersion">>,
+): SupervisorState {
   const instances = Array.isArray(parsed.instances)
     ? parsed.instances
         .filter((item): item is InstanceRecord =>
@@ -214,7 +220,7 @@ function normalizeStateV3(parsed: Partial<SupervisorState>): SupervisorState {
         }))
     : [];
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     instances,
     migratedLegacyConfig: parsed.migratedLegacyConfig === true,
   };
@@ -260,7 +266,7 @@ function migrateStateV2(previous: SupervisorStateV2): SupervisorState {
   }
 
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     instances,
     migratedLegacyConfig: previous.migratedLegacyConfig === true,
   };
