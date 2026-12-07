@@ -11,15 +11,19 @@ pl                         # open the dashboard
 pl status                  # concise noninteractive status
 pl run --instance main --path ~/PrairieLearn --port 3000 --detach
 pl run --instance feature --path ~/PrairieLearn --branch feature --port 3001 --detach
+pl run --instance scratch --path ~/PrairieLearn --isolated-database ephemeral --detach
 pl docker --instance course ./exampleCourse --port 3002 --detach
 pl status                  # show every configured instance
 pl logs --instance feature --follow
 pl stop --instance feature
 pl backend status
+pl backend databases       # show linked database names and lifetimes
 pl backend stop            # leaves managed instances running
 ```
 
-`pl run` and `pl docker` create or update a named profile and then start it. Both accept `--port <host-port>`; Docker maps that port to the image's internal port 3000. Git profiles can opt into a stable profile-specific PostgreSQL database with `--isolated-database`. This option is off by default and does not isolate Redis.
+`pl run` and `pl docker` create or update a named profile and then start it. Both accept `--port <host-port>`; Docker maps that port to the image's internal port 3000. Git profiles accept `--isolated-database [off|persistent|ephemeral]`, defaulting to `off`. The bare flag selects `persistent`, which reuses a stable profile-specific PostgreSQL database. `ephemeral` creates a fresh database per run and drops it, including its tables, when the run ends or is stopped. Upstream-triggered reloads within a run reuse its database. Both naming schemes start with `prairielearn_`, matching `prairielearn_*` bulk cleanup commands. Redis remains shared.
+
+`pl backend databases` lists each profile's linked database name, persistent/ephemeral label, and run state. It accepts `--instance <name>` and `--json`; JSON includes the status envelope with database metadata under each run. Completed ephemeral runs show `dropped` or `drop failed`; older run records without a cleanup outcome show `cleanup unknown`. Failed or uncertain cleanup records remain listed after later runs and log pruning, until the profile is deleted. Database existence is not queried. Shared/default and Docker databases are not managed. Database details may be unavailable for workers launched by older versions.
 
 Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selects the target only when exactly one profile is eligible; otherwise it lists the names and asks for an explicit selector. Add `--json` for automation. Attached start commands stream only that run's logs; Ctrl+C detaches without stopping PrairieLearn.
 
@@ -32,12 +36,16 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 - `x`: stop the selected instance
 - `r`: restart the selected running instance
 - `c`: configure the selected Git or Docker profile, or view an active run's configuration read-only
-- `b`: open backend controls; `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
+- `b`: open backend controls; `d` toggles linked database details, `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
 - arrow keys/PageUp/PageDown or the mouse wheel over the log pane: scroll logs
 - `End`: resume auto-follow
 - `q`: exit without stopping PrairieLearn
 
-Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). The v3 state store migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile never deletes its isolated PostgreSQL database.
+Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). State schema v4 migrates v3 profiles in place at the historical `state-v3.json` path, so older builds reject the new schema instead of treating `off` as true. It also migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Previous boolean isolation settings migrate from `false` to `off` and `true` to `persistent`. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile does not delete its persistent PostgreSQL database.
+
+Ephemeral mode requires `psql`, `createdb`, and `dropdb` from PostgreSQL client tools 13 or newer and a PostgreSQL server 13 or newer. It verifies both versions and checks that the run-specific name is unused, then records cleanup before attempting creation, so an uncertain or timed-out create still gets a drop attempt. Drop failures and cleanup-status save failures are logged separately without changing the run's exit result or skipping worktree removal. Killing the worker with SIGKILL or shutting down the host can leave an ephemeral database behind; orphan databases are not collected automatically.
+
+Explicit `postgresqlHost`, `postgresqlPort`, `postgresqlUser`, and `postgresqlPassword` settings from the merged PrairieLearn config are forwarded as `PGHOST`, `PGPORT`, `PGUSER`, and `PGPASSWORD` only to PostgreSQL commands when isolation is enabled. Isolation `off` leaves connection validation and interpretation to PrairieLearn and does not inject these overrides into `make dev`. PostgreSQL commands use a non-empty configured user or `postgres`, regardless of the shell's `PGUSER`. Other unspecified connection settings retain their environment fallbacks; the runner does not infer PrairieLearn version-specific defaults. PostgreSQL commands have a 10-second kill deadline and default to a 5-second connection timeout. A timed-out drop is logged as failed, allowing worktree cleanup and terminal-state reporting to continue. Stop, restart, and clean-stop waits allow 60 seconds for process shutdown and cleanup. A timeout reports `STOP_TIMEOUT` and leaves the existing run and backend available for retry. The supervisor continues serving other requests while a restart waits for cleanup. The restart budget includes queue time, and an expired request cannot start a late replacement. Database polling clears only its own errors; failures from backend actions remain visible until dismissed or another action is attempted.
 
 See [docs/architecture.md](docs/architecture.md) for the process, protocol, recovery, and security model.
 

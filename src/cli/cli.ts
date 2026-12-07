@@ -28,6 +28,8 @@ import type {
   SupervisorStatus,
 } from "../core/types.js";
 import { packageVersion } from "../system/version.js";
+import { formatDatabaseDetails } from "../core/database.js";
+import type { DatabaseIsolation } from "../core/types.js";
 
 type Command =
   | "run"
@@ -61,7 +63,7 @@ export type Parsed = {
   follow: boolean;
   tail: number;
   stream: "all" | "stdout" | "stderr";
-  backendAction: "status" | "stop";
+  backendAction: "status" | "databases" | "stop";
   help: boolean;
   version: boolean;
 };
@@ -128,7 +130,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       return startAndMaybeAttach(instance.id, parsed, true);
     }
     if (parsed.command === "logs") return printLogs(parsed);
-    if (parsed.command === "backend") return backendCommand(parsed);
+    if (parsed.command === "backend") return await backendCommand(parsed);
     return 0;
   } catch (error) {
     printError(error, parsed.json);
@@ -141,7 +143,7 @@ export function parseArgs(argv: string[]): Parsed {
     command: null,
     options: {
       branch: null,
-      isolated_database: false,
+      isolated_database: "off",
       force_rebuild: false,
       local_only: false,
       no_watch_upstream: false,
@@ -204,9 +206,16 @@ export function parseArgs(argv: string[]): Parsed {
       else if (arg === "-p" || arg === "--path")
         parsed.options.path = requireValue(arg, args);
       else if (arg === "--port") parsed.options.port = requirePort(arg, args);
-      else if (arg === "--isolated-database")
-        parsed.options.isolated_database = true;
-      else if (arg === "-w" || arg === "--no-watch-upstream")
+      else if (arg.startsWith("--isolated-database=")) {
+        parsed.options.isolated_database = requireDatabaseIsolation(
+          arg.slice("--isolated-database=".length),
+        );
+      } else if (arg === "--isolated-database") {
+        parsed.options.isolated_database =
+          args[0] && !args[0].startsWith("-")
+            ? requireDatabaseIsolation(args.shift()!)
+            : "persistent";
+      } else if (arg === "-w" || arg === "--no-watch-upstream")
         parsed.options.no_watch_upstream = true;
       else if (arg === "--allow-pull-failure") parsed.allowPullFailure = true;
       else throw new Error(`unknown run option: ${arg}`);
@@ -229,7 +238,8 @@ export function parseArgs(argv: string[]): Parsed {
         parsed.stream = requireStream(requireValue(arg, args));
       else throw new Error(`unknown logs option: ${arg}`);
     } else if (parsed.command === "backend") {
-      if (arg === "status" || arg === "stop") parsed.backendAction = arg;
+      if (arg === "status" || arg === "databases" || arg === "stop")
+        parsed.backendAction = arg;
       else throw new Error(`unknown backend action: ${arg}`);
     } else if (parsed.command === "start" || parsed.command === "restart") {
       if (arg === "--allow-pull-failure") parsed.allowPullFailure = true;
@@ -482,7 +492,10 @@ async function printLogs(parsed: Parsed): Promise<number> {
 
 async function backendCommand(parsed: Parsed): Promise<number> {
   const running = await backendIsRunning();
-  if (parsed.backendAction === "status") {
+  if (
+    parsed.backendAction === "status" ||
+    parsed.backendAction === "databases"
+  ) {
     if (!running) {
       console.log(
         parsed.json ? JSON.stringify({ running: false }) : "backend: stopped",
@@ -494,6 +507,26 @@ async function backendCommand(parsed: Parsed): Promise<number> {
       {},
       { autoStart: false },
     );
+    if (parsed.backendAction === "databases") {
+      const instance = parsed.instance
+        ? resolveInstance(
+            status,
+            parsed.instance,
+            () => true,
+            "show databases for",
+          )
+        : undefined;
+      const filtered = instance ? { ...status, instances: [instance] } : status;
+      if (parsed.json) console.log(JSON.stringify(filtered));
+      else {
+        console.log(`backend: running (pid ${status.backend.pid})`);
+        if (filtered.instances.length === 0)
+          console.log("instances: none configured");
+        for (const item of filtered.instances)
+          console.log(formatDatabaseDetails(item));
+      }
+      return 0;
+    }
     console.log(
       parsed.json
         ? JSON.stringify(status.backend)
@@ -630,6 +663,12 @@ function requirePort(option: string, args: string[]): number {
   return port;
 }
 
+function requireDatabaseIsolation(value: string): DatabaseIsolation {
+  if (value === "off" || value === "persistent" || value === "ephemeral")
+    return value;
+  throw new Error("--isolated-database must be off, persistent, or ephemeral");
+}
+
 function requireStream(value: string): "all" | "stdout" | "stderr" {
   if (value === "all" || value === "stdout" || value === "stderr") return value;
   throw new Error("--stream must be all, stdout, or stderr");
@@ -665,7 +704,7 @@ Commands:
   stop        Stop an instance
   restart     Restart an active or failed instance
   logs        Print or follow an instance's lifecycle logs
-  backend     Show or stop the supervisor (status|stop)
+  backend     Inspect or stop the supervisor (status|databases|stop)
   help        Show this help message
   version     Show the installed version
 
@@ -683,7 +722,7 @@ Run options:
   -l, --local-only
   -p, --path <path>
   --port <host-port>
-  --isolated-database
+  --isolated-database [off|persistent|ephemeral] (bare flag: persistent)
   -w, --no-watch-upstream
   --allow-pull-failure
 

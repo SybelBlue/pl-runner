@@ -23,7 +23,7 @@ test("round trips git config yaml", () => {
     path: "/path/to/PrairieLearn",
     branch: null,
     port: 3001,
-    isolated_database: true,
+    isolated_database: "persistent",
     force_rebuild: false,
     local_only: false,
     no_watch_upstream: false,
@@ -35,7 +35,7 @@ test("round trips git config yaml", () => {
     path: "/path/to/PrairieLearn",
     branch: null,
     port: 3001,
-    isolated_database: true,
+    isolated_database: "persistent",
     force_rebuild: false,
     local_only: false,
     no_watch_upstream: false,
@@ -92,4 +92,47 @@ test("defaults docker image for older saved configs", () => {
 
 test("ignores malformed config yaml", () => {
   assert.equal(parseConfigYaml("mode: git\nforce_rebuild: no\n"), null);
+});
+
+test("round trips all isolation modes and migrates legacy boolean YAML", () => {
+  const config = {
+    mode: "git" as const,
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    isolated_database: "off" as const,
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    internet_available: true,
+    quiet: false,
+  };
+  for (const mode of ["off", "persistent", "ephemeral"] as const) {
+    assert.deepEqual(
+      parseConfigYaml(
+        stringifyConfigYaml({ ...config, isolated_database: mode }),
+      ),
+      { ...config, isolated_database: mode },
+    );
+  }
+  const yaml = stringifyConfigYaml(config);
+  for (const [value, mode] of [
+    ["true", "persistent"],
+    ["false", "off"],
+    ["", "off"],
+  ]) {
+    const parsed = parseConfigYaml(
+      yaml.replace(
+        "isolated_database: off",
+        value ? `isolated_database: ${value}` : "",
+      ),
+    );
+    assert.deepEqual(parsed, { ...config, isolated_database: mode });
+  }
+  assert.equal(
+    parseConfigYaml(
+      yaml.replace("isolated_database: off", "isolated_database: temporary"),
+    ),
+    null,
+  );
 });

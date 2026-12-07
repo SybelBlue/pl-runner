@@ -6,7 +6,12 @@ import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { applyOfflineDefaults, launchRun } from "../src/worker/run.ts";
-import type { GitConfig, Logger } from "../src/core/types.ts";
+import type {
+  DatabaseIsolation,
+  GitConfig,
+  Logger,
+  RunDatabase,
+} from "../src/core/types.ts";
 
 const execFile = promisify(execFileCallback);
 
@@ -22,7 +27,7 @@ test("offline defaults disable network-dependent Git behavior", () => {
     path: "/pl",
     branch: null,
     port: 3000,
-    isolated_database: false,
+    isolated_database: "off",
     force_rebuild: true,
     local_only: false,
     no_watch_upstream: false,
@@ -67,7 +72,7 @@ exit 0
     path: project,
     branch: null,
     port: 3000,
-    isolated_database: false,
+    isolated_database: "off",
     force_rebuild: false,
     local_only: false,
     no_watch_upstream: true,
@@ -138,7 +143,7 @@ exit 0
     path: project,
     branch: null,
     port: 3111,
-    isolated_database: false,
+    isolated_database: "off",
     force_rebuild: false,
     local_only: true,
     no_watch_upstream: true,
@@ -154,6 +159,7 @@ exit 0
         {},
         {
           instanceId: "instance-a",
+          runId: "run-a",
           runDir,
           env: process.env,
         },
@@ -279,7 +285,7 @@ exit 1
   }
 });
 
-test("branch worktrees use stable s3rver storage", async () => {
+test("branch worktrees clean up even when saving database cleanup status fails", async (t) => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "pl-run-s3rver-test-"),
   );
@@ -287,7 +293,8 @@ test("branch worktrees use stable s3rver storage", async () => {
   const project = path.join(directory, "project");
   const marker = path.join(directory, "s3rver-link");
   const supportMarker = path.join(directory, "support-path");
-  await Promise.all([fs.mkdir(bin), fs.mkdir(project)]);
+  const runDir = path.join(directory, "run");
+  await Promise.all([fs.mkdir(bin), fs.mkdir(project), fs.mkdir(runDir)]);
   await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
   await execFile("git", ["init", "-b", "main"], { cwd: project });
   await execFile("git", ["add", "Makefile"], { cwd: project });
@@ -318,30 +325,342 @@ exit 0
 `,
   );
   await writeHealthyRedisCli(bin);
+  await fs.writeFile(path.join(bin, "createdb"), "#!/bin/sh\nexit 0\n", {
+    mode: 0o755,
+  });
+  await fs.writeFile(
+    path.join(bin, "psql"),
+    '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
+    {
+      mode: 0o755,
+    },
+  );
+  await fs.writeFile(
+    path.join(bin, "dropdb"),
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nexit "$DROP_STATUS"\n',
+    { mode: 0o755 },
+  );
   await fs.chmod(path.join(bin, "make"), 0o755);
 
   const previousPath = process.env.PATH;
   process.env.PATH = `${bin}:${previousPath ?? ""}`;
   try {
-    assert.equal(
-      await launchRun(
-        {
-          ...baseConfig(project),
-          branch: "feature",
-          internet_available: false,
-        },
-        logger,
-      ),
-      0,
-    );
-    assert.equal((await fs.readFile(supportMarker, "utf8")).trim(), project);
-    const [launchPath, stableTarget] = (await fs.readFile(marker, "utf8"))
-      .trim()
-      .split("\n");
-    assert.notEqual(launchPath, project);
-    assert.equal(stableTarget, path.join(project, "s3rver"));
-    assert.equal((await fs.stat(stableTarget)).isDirectory(), true);
+    for (const dropStatus of ["0", "23"]) {
+      await t.test(`dropdb exits ${dropStatus}`, async () => {
+        const warnings: string[] = [];
+        const databases: RunDatabase[] = [];
+        assert.equal(
+          await launchRun(
+            {
+              ...baseConfig(project),
+              branch: "feature",
+              isolated_database: "ephemeral",
+              internet_available: false,
+            },
+            { ...logger, warn: (message) => warnings.push(message) },
+            false,
+            {
+              onDatabase: async (database) => {
+                assert.ok(database);
+                databases.push(database);
+                if (database.cleanupStatus) throw new Error("state disk full");
+              },
+            },
+            {
+              instanceId: "instance-a",
+              runId: `branch-run-${dropStatus}`,
+              runDir,
+              env: { ...process.env, DROP_STATUS: dropStatus },
+            },
+          ),
+          0,
+        );
+        assert.equal(
+          (await fs.readFile(supportMarker, "utf8")).trim(),
+          project,
+        );
+        const [launchPath, stableTarget] = (await fs.readFile(marker, "utf8"))
+          .trim()
+          .split("\n");
+        assert.notEqual(launchPath, project);
+        assert.equal(stableTarget, path.join(project, "s3rver"));
+        assert.equal((await fs.stat(stableTarget)).isDirectory(), true);
+        await assert.rejects(fs.access(launchPath));
+        assert.equal(databases.length, 2);
+        assert.equal(databases[0]!.cleanupStatus, undefined);
+        assert.equal(
+          databases[1]!.cleanupStatus,
+          dropStatus === "0" ? "dropped" : "drop_failed",
+        );
+        assert.match(
+          warnings.join("\n"),
+          /could not save database cleanup status.*state disk full/,
+        );
+        if (dropStatus === "0") {
+          assert.doesNotMatch(warnings.join("\n"), /could not drop ephemeral/);
+        } else {
+          assert.match(
+            warnings.join("\n"),
+            /could not drop ephemeral.*dropdb exited with 23/,
+          );
+        }
+      });
+    }
   } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("database cleanup follows run lifetime and never drops unowned databases", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-run-db-test-"));
+  const bin = path.join(directory, "bin");
+  const project = path.join(directory, "project");
+  await Promise.all([fs.mkdir(bin), fs.mkdir(project)]);
+  await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
+  await writeGitStub(bin);
+  await writeHealthyRedisCli(bin);
+  const scripts = {
+    make: `#!/bin/sh
+case "$3" in
+  start-postgres) exit 0 ;;
+  deps) exit "\${DEPS_STATUS:-0}" ;;
+  dev)
+    printf 'server|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
+    printf 'server-exited\\n' >> "$DB_CALLS"; exit "\${SERVER_STATUS:-0}" ;;
+esac
+`,
+    psql: '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000; exit 0 ;; esac\nif [ "$DB_EXISTS" = 1 ]; then echo 1; fi\n',
+    createdb: `#!/bin/sh
+printf 'create %s\\n' "$3" >> "$DB_CALLS"
+printf '%s\\n' "$2" >> "$DB_USERS"
+printf 'create|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
+if [ "\${CREATE_STATUS:-0}" != 0 ]; then echo 'creation result uncertain' >&2; exit "$CREATE_STATUS"; fi
+`,
+    dropdb: `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
+printf 'drop %s\\n' "$5" >> "$DB_CALLS"
+printf '%s\\n' "$2" >> "$DB_USERS"
+printf 'drop|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
+exit "\${DROP_STATUS:-0}"
+`,
+  };
+  for (const [name, script] of Object.entries(scripts)) {
+    await fs.writeFile(path.join(bin, name), script, { mode: 0o755 });
+  }
+  const previousPath = process.env.PATH;
+  const previousDepsStatus = process.env.DEPS_STATUS;
+  process.env.PATH = `${bin}:${previousPath ?? ""}`;
+  const scenarios: Array<{
+    name: string;
+    mode: DatabaseIsolation;
+    status: number;
+    server?: string;
+    deps?: string;
+    create?: string;
+    drop?: string;
+    stop?: boolean;
+    connection?: boolean;
+    invalid?: boolean;
+    emptyUser?: boolean;
+    exists?: boolean;
+  }> = [
+    { name: "clean exit", mode: "ephemeral", status: 0 },
+    {
+      name: "empty configured user",
+      mode: "ephemeral",
+      emptyUser: true,
+      status: 0,
+    },
+    {
+      name: "invalid connection settings",
+      mode: "ephemeral",
+      invalid: true,
+      status: 1,
+    },
+    {
+      name: "configured connection",
+      mode: "ephemeral",
+      status: 0,
+      connection: true,
+    },
+    { name: "server failure", mode: "ephemeral", server: "42", status: 42 },
+    { name: "preparation failure", mode: "ephemeral", deps: "23", status: 23 },
+    { name: "stop after creation", mode: "ephemeral", stop: true, status: 130 },
+    { name: "creation collision", mode: "ephemeral", exists: true, status: 1 },
+    { name: "failed creation", mode: "ephemeral", create: "1", status: 1 },
+    {
+      name: "creation timeout after server success",
+      mode: "ephemeral",
+      create: "124",
+      status: 1,
+    },
+    { name: "cleanup failure", mode: "ephemeral", drop: "19", status: 0 },
+    {
+      name: "server and cleanup failure",
+      mode: "ephemeral",
+      server: "42",
+      drop: "19",
+      status: 42,
+    },
+    { name: "persistent database", mode: "persistent", status: 0 },
+    { name: "shared database", mode: "off", status: 0 },
+  ];
+  try {
+    for (const [index, scenario] of scenarios.entries()) {
+      await t.test(scenario.name, async () => {
+        process.env.DEPS_STATUS = scenario.deps ?? "0";
+        const runDir = path.join(directory, `run-${index}`);
+        const callsFile = path.join(runDir, "calls");
+        const connections = path.join(runDir, "connections");
+        const source = path.join(runDir, "source.json");
+        await fs.mkdir(runDir);
+        await fs.writeFile(
+          source,
+          JSON.stringify(
+            scenario.connection
+              ? {
+                  postgresqlHost: "db.example.test",
+                  postgresqlPort: 5433,
+                  postgresqlUser: "configured_user",
+                  postgresqlPassword: "test-password",
+                }
+              : scenario.invalid
+                ? { postgresqlPassword: 1234 }
+                : scenario.emptyUser
+                  ? { postgresqlUser: "" }
+                  : scenario.mode === "off"
+                    ? {
+                        postgresqlPassword: 1234,
+                        postgresqlHost: "configured.host",
+                      }
+                    : {},
+          ),
+        );
+        await fs.writeFile(callsFile, "");
+        let database: RunDatabase | null | undefined;
+        let failure: string | undefined;
+        let stop = false;
+        const warnings: string[] = [];
+        const status = await launchRun(
+          {
+            ...baseConfig(project),
+            isolated_database: scenario.mode,
+            force_rebuild: Boolean(scenario.deps),
+          },
+          { ...logger, warn: (message) => warnings.push(message) },
+          false,
+          {
+            shouldStop: () => stop,
+            onDatabase: async (linked) => {
+              if (linked?.ephemeral && !linked.cleanupStatus) {
+                assert.doesNotMatch(
+                  await fs.readFile(callsFile, "utf8"),
+                  /create /,
+                  "the database must be recorded before createdb runs",
+                );
+              }
+              database = linked;
+              stop = Boolean(scenario.stop);
+            },
+            onFailure: (code) => {
+              failure = code;
+            },
+          },
+          {
+            instanceId: "instance-a",
+            runId: `run-${index}`,
+            runDir,
+            env: {
+              ...process.env,
+              DB_CALLS: callsFile,
+              DB_USERS: path.join(runDir, "users"),
+              DB_CONNECTIONS: connections,
+              PL_CONFIG_PATH: source,
+              PGHOST: "inherited.host",
+              PGPORT: "6543",
+              PGUSER: "inherited_user",
+              PGPASSWORD: "inherited-password",
+              SERVER_STATUS: scenario.server ?? "0",
+              DEPS_STATUS: scenario.deps ?? "0",
+              CREATE_STATUS: scenario.create ?? "0",
+              DB_EXISTS:
+                scenario.exists || scenario.mode === "persistent" ? "1" : "0",
+              DROP_STATUS: scenario.drop ?? "0",
+            },
+          },
+        );
+        assert.equal(status, scenario.status);
+        const calls = await fs.readFile(callsFile, "utf8");
+        if (scenario.connection) {
+          assert.equal(
+            await fs.readFile(connections, "utf8"),
+            "create|db.example.test|5433|configured_user|test-password\n" +
+              "server|inherited.host|6543|inherited_user|inherited-password\n" +
+              "drop|db.example.test|5433|configured_user|test-password\n",
+          );
+        }
+        if (scenario.invalid) {
+          assert.equal(failure, "INVALID_CONFIG");
+          assert.equal(database, undefined);
+          assert.equal(calls, "");
+        } else if (scenario.exists) {
+          assert.equal(failure, "DATABASE_PREPARATION_FAILED");
+          assert.equal(database, undefined);
+          assert.doesNotMatch(calls, /create /);
+          assert.doesNotMatch(calls, /drop /);
+        } else if (scenario.mode === "ephemeral") {
+          assert.ok(database?.ephemeral);
+          assert.equal(
+            database.cleanupStatus,
+            scenario.drop ? "drop_failed" : "dropped",
+          );
+          assert.equal(
+            await fs.readFile(path.join(runDir, "users"), "utf8"),
+            `${scenario.connection ? "configured_user" : "postgres"}\n`.repeat(
+              2,
+            ),
+          );
+          const name = database.name;
+          if (scenario.create)
+            assert.equal(failure, "DATABASE_PREPARATION_FAILED");
+          assert.match(name, /^prairielearn_/);
+          assert.equal(
+            calls.split("\n").filter((line) => line === `create ${name}`)
+              .length,
+            1,
+          );
+          assert.equal(
+            calls.split("\n").filter((line) => line === `drop ${name}`).length,
+            1,
+          );
+          if (scenario.stop || scenario.deps || scenario.create)
+            assert.doesNotMatch(calls, /server-exited/);
+          else
+            assert.ok(calls.indexOf("server-exited") < calls.indexOf("drop "));
+          if (scenario.drop)
+            assert.match(
+              warnings.join("\n"),
+              new RegExp(`could not drop.*${database.name}.*19`),
+            );
+        } else {
+          assert.doesNotMatch(calls, /create |drop /);
+          assert.equal(
+            database?.ephemeral ?? null,
+            scenario.mode === "off" ? null : false,
+          );
+          if (scenario.mode === "off")
+            assert.equal(
+              await fs.readFile(connections, "utf8"),
+              "server|inherited.host|6543|inherited_user|inherited-password\n",
+            );
+        }
+      });
+    }
+  } finally {
+    if (previousDepsStatus === undefined) delete process.env.DEPS_STATUS;
+    else process.env.DEPS_STATUS = previousDepsStatus;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
     await fs.rm(directory, { recursive: true, force: true });
@@ -354,7 +673,7 @@ function baseConfig(project: string): GitConfig {
     path: project,
     branch: null,
     port: 3000,
-    isolated_database: false,
+    isolated_database: "off",
     force_rebuild: false,
     local_only: true,
     no_watch_upstream: true,

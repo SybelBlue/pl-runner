@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { runBackend } from "../src/backend/backend.ts";
 import { runtimePaths } from "../src/system/paths.ts";
+import { loadWorkerState } from "../src/backend/store.ts";
 import {
   PROTOCOL_VERSION,
   type ProtocolResponse,
@@ -276,6 +277,166 @@ exit 0
           }).catch(() => undefined);
         await request(socketPath, "backend.shutdown").catch(() => undefined);
         await secondBackend.catch(() => undefined);
+      }
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "ephemeral database metadata survives backend recovery and cleanup precedes restart",
+  { timeout: 40_000 },
+  async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), "pl-backend-db-test-"),
+    );
+    const bin = path.join(directory, "bin");
+    const project = path.join(directory, "project");
+    const callsFile = path.join(directory, "db-calls");
+    await Promise.all([fs.mkdir(bin), fs.mkdir(project)]);
+    await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
+    const source = path.join(project, "config.json");
+    await fs.writeFile(source, "{}");
+    const scripts = {
+      git: `#!/bin/sh
+if [ "$1" = "rev-parse" ]; then echo true; exit 0; fi
+if [ "$1" = "remote" ]; then echo 'origin https://github.com/PrairieLearn/PrairieLearn.git'; exit 0; fi
+exit 0
+`,
+      pnpm: "#!/bin/sh\nexit 0\n",
+      psql: '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
+      uv: "#!/bin/sh\nexit 0\n",
+      "redis-cli": `#!/bin/sh
+case "$1" in
+  INFO) echo rdb_last_bgsave_status:ok ;;
+  SET) echo OK ;;
+  DEL) echo 1 ;;
+esac
+`,
+      make: `#!/bin/sh
+if [ "$3" = "dev" ]; then
+  trap 'exit 0' INT TERM
+  echo server-ready
+  while true; do sleep 1; done
+fi
+exit 0
+`,
+      createdb: '#!/bin/sh\nprintf "create %s\\n" "$3" >> "$DB_CALLS"\n',
+      dropdb:
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nprintf "drop %s\\n" "$5" >> "$DB_CALLS"\n',
+    };
+    for (const [name, script] of Object.entries(scripts)) {
+      await fs.writeFile(path.join(bin, name), script, { mode: 0o755 });
+    }
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      DB_CALLS: callsFile,
+      PL_CONFIG_PATH: source,
+      PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+      PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+      PRAIRIELEARN_PREVIOUS_CONFIG_FILE: path.join(directory, "missing.yaml"),
+    };
+    const socketPath = runtimePaths(env).backendSocket;
+    let backend: Promise<void> | null = null;
+    let instance: InstanceStatus | null = null;
+    try {
+      backend = runBackend(env);
+      await waitForSocket(socketPath);
+      instance = await request<InstanceStatus>(socketPath, "instance.create", {
+        name: "scratch",
+        config: {
+          mode: "git",
+          path: project,
+          branch: null,
+          port: await availablePort(),
+          isolated_database: "ephemeral",
+          force_rebuild: false,
+          local_only: true,
+          no_watch_upstream: true,
+          quiet: true,
+        },
+      });
+      const first = await request<RunRecord>(socketPath, "instance.start", {
+        instanceId: instance.id,
+      });
+      const running = await waitForState(
+        socketPath,
+        instance.id,
+        first.runId,
+        "running",
+      );
+      const database = running.instances[0]!.run!.database;
+      assert.ok(database?.ephemeral);
+      assert.match(database.name, /^prairielearn_/);
+      const worker = await loadWorkerState(first.runDir);
+      assert.deepEqual(worker?.database, database);
+
+      await request(socketPath, "backend.shutdown");
+      await backend;
+      backend = null;
+      assert.equal(
+        await fs.readFile(callsFile, "utf8"),
+        `create ${database.name}\n`,
+      );
+      backend = runBackend(env);
+      await waitForSocket(socketPath);
+      const recovered = await request<SupervisorStatus>(
+        socketPath,
+        "backend.status",
+      );
+      assert.deepEqual(recovered.instances[0]?.run?.database, database);
+      assert.equal(recovered.instances[0]?.run?.state, "running");
+
+      const second = await request<RunRecord>(socketPath, "instance.restart", {
+        instanceId: instance.id,
+      });
+      const restarted = await waitForState(
+        socketPath,
+        instance.id,
+        second.runId,
+        "running",
+      );
+      const nextDatabase = restarted.instances[0]!.run!.database;
+      assert.ok(nextDatabase?.ephemeral);
+      assert.notEqual(nextDatabase.name, database.name);
+      assert.equal(
+        await fs.readFile(callsFile, "utf8"),
+        `create ${database.name}\ndrop ${database.name}\ncreate ${nextDatabase.name}\n`,
+      );
+      await request(socketPath, "instance.stop", { instanceId: instance.id });
+      const stopped = await waitForState(
+        socketPath,
+        instance.id,
+        second.runId,
+        "stopped",
+      );
+      assert.deepEqual(stopped.instances[0]?.run?.database, {
+        ...nextDatabase,
+        cleanupStatus: "dropped",
+      });
+      assert.equal(
+        await fs.readFile(callsFile, "utf8"),
+        `create ${database.name}\ndrop ${database.name}\ncreate ${nextDatabase.name}\ndrop ${nextDatabase.name}\n`,
+      );
+    } finally {
+      if (backend) {
+        if (instance) {
+          const current = await request<RunRecord | null>(
+            socketPath,
+            "instance.stop",
+            { instanceId: instance.id },
+          ).catch(() => null);
+          if (current)
+            await waitForState(
+              socketPath,
+              instance.id,
+              current.runId,
+              "stopped",
+            ).catch(() => undefined);
+        }
+        await request(socketPath, "backend.shutdown").catch(() => undefined);
+        await backend.catch(() => undefined);
       }
       await fs.rm(directory, { recursive: true, force: true });
     }

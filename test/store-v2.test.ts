@@ -31,7 +31,7 @@ test("imports legacy YAML once and leaves it untouched", async () => {
       PRAIRIELEARN_PREVIOUS_CONFIG_FILE: legacy,
     };
     const first = await loadSupervisorState(env);
-    assert.equal(first.schemaVersion, 3);
+    assert.equal(first.schemaVersion, 4);
     assert.equal(first.instances.length, 1);
     assert.equal(first.instances[0]?.name, "default");
     assert.deepEqual(first.instances[0]?.config, {
@@ -39,7 +39,7 @@ test("imports legacy YAML once and leaves it untouched", async () => {
       path: "/PrairieLearn",
       branch: null,
       port: 3000,
-      isolated_database: false,
+      isolated_database: "off",
       force_rebuild: false,
       local_only: true,
       no_watch_upstream: true,
@@ -87,7 +87,7 @@ test("migrates v2 Docker mappings into named v3 profiles", async () => {
     const state = await loadSupervisorState(env);
     assert.equal(state.instances[0]?.config.port, 3010);
     assert.equal(state.instances[0]?.name, "default");
-    assert.equal(state.schemaVersion, 3);
+    assert.equal(state.schemaVersion, 4);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -126,6 +126,7 @@ test("preserves a v2 current run and gives a distinct saved config a free port",
             mode: "git",
             path: "/PrairieLearn",
             branch: null,
+            isolated_database: true,
             force_rebuild: false,
             local_only: true,
             no_watch_upstream: true,
@@ -151,8 +152,176 @@ test("preserves a v2 current run and gives a distinct saved config a free port",
       state.instances[0]?.id,
     );
     assert.equal(state.instances[0]?.config.port, 3000);
+    assert.equal(
+      state.instances[0]?.config.mode === "git" &&
+        state.instances[0].config.isolated_database,
+      "persistent",
+    );
     assert.equal(state.instances[1]?.config.port, 3001);
     assert.deepEqual(state.instances[0]?.history, ["old-run"]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("normalizes v3 profile and run isolation without losing database metadata", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-store-isolation-test-"),
+  );
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: false,
+  };
+  const database = {
+    name: "prairielearn_pl_runner_ephemeral_test",
+    ephemeral: true,
+  };
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).stateFile,
+      JSON.stringify({
+        schemaVersion: 3,
+        migratedLegacyConfig: true,
+        instances: [true, false, undefined, "ephemeral", "shared", 1].map(
+          (value, index) => ({
+            id: `instance-${index}`,
+            name: `profile-${index}`,
+            config: { ...config, isolated_database: value },
+            history: [],
+            ...(index === 0
+              ? {
+                  unresolvedDatabases: [
+                    {
+                      runId: "failed-drop",
+                      database: {
+                        name: "prairielearn_failed_drop",
+                        ephemeral: true,
+                        cleanupStatus: "drop_failed",
+                      },
+                    },
+                    {
+                      runId: "unknown-drop",
+                      database: {
+                        name: "prairielearn_unknown_drop",
+                        ephemeral: true,
+                      },
+                    },
+                    {
+                      runId: "done",
+                      database: {
+                        name: "prairielearn_done",
+                        ephemeral: true,
+                        cleanupStatus: "dropped",
+                      },
+                    },
+                    null,
+                  ],
+                }
+              : {}),
+            currentRun: {
+              runId: `run-${index}`,
+              state: "stopped",
+              config: { ...config, isolated_database: value },
+              database,
+            },
+          }),
+        ),
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.deepEqual(
+      state.instances.map(
+        (instance) =>
+          instance.config.mode === "git" && instance.config.isolated_database,
+      ),
+      ["persistent", "off", "off", "ephemeral", "off", "off"],
+    );
+    assert.deepEqual(
+      state.instances.map(
+        (instance) =>
+          instance.currentRun?.config.mode === "git" &&
+          instance.currentRun.config.isolated_database,
+      ),
+      ["persistent", "off", "off", "ephemeral", "off", "off"],
+    );
+    assert.deepEqual(state.instances[3]?.currentRun?.database, database);
+    assert.deepEqual(
+      state.instances[0]?.unresolvedDatabases?.map((item) => item.runId),
+      ["failed-drop", "unknown-drop"],
+    );
+    const saved = JSON.parse(
+      await fs.readFile(runtimePaths(env).stateFile, "utf8"),
+    ) as SupervisorState;
+    assert.equal(saved.schemaVersion, 4);
+    assert.deepEqual(saved.instances, state.instances);
+    assert.deepEqual(
+      (await loadSupervisorState(env)).instances,
+      state.instances,
+    );
+    assert.equal(warnings.mock.calls.length, 4);
+    assert.match(
+      String(warnings.mock.calls[0]?.arguments[0]),
+      /invalid saved isolated_database.*using off/,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("unknown v2 isolation values do not prevent saved or running profiles from loading", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-store-unknown-test-"),
+  );
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/saved",
+    branch: null,
+    port: 3000,
+    isolated_database: "shared",
+  };
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).previousStateFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        savedConfig: config,
+        currentRun: {
+          runId: "current",
+          state: "running",
+          config: { ...config, path: "/current", isolated_database: 1 },
+        },
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.equal(state.instances.length, 2);
+    for (const instance of state.instances) {
+      assert.equal(
+        instance.config.mode === "git" && instance.config.isolated_database,
+        "off",
+      );
+    }
+    assert.equal(state.instances[0]?.currentRun?.state, "running");
+    assert.equal(warnings.mock.calls.length, 2);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
@@ -172,7 +341,7 @@ test("retains five completed runs per profile without pruning another profile", 
     ["b-1", "b-2"],
   ];
   const state: SupervisorState = {
-    schemaVersion: 3,
+    schemaVersion: 4,
     migratedLegacyConfig: true,
     instances: histories.map((history, index) => ({
       id: `instance-${index}`,
@@ -214,6 +383,73 @@ test("retains five completed runs per profile without pruning another profile", 
       "b-1",
       "b-2",
     ]);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("damaged run configurations are discarded without losing their profiles or healthy runs", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-broken-run-"));
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    isolated_database: "persistent",
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: true,
+  };
+  const configurations = [
+    undefined,
+    null,
+    1,
+    [],
+    { mode: "git", path: "" },
+    { mode: "unknown" },
+    config,
+  ];
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).stateFile,
+      JSON.stringify({
+        schemaVersion: 4,
+        migratedLegacyConfig: true,
+        instances: configurations.map((value, index) => ({
+          id: `profile-${index}`,
+          name: `profile-${index}`,
+          config,
+          history: ["older-run"],
+          currentRun: {
+            runId: `run-${index}`,
+            state: "stopped",
+            config: value,
+            database: { name: "prairielearn_test", ephemeral: false },
+          },
+        })),
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.equal(state.instances.length, configurations.length);
+    for (const instance of state.instances.slice(0, -1)) {
+      assert.equal(instance.currentRun, null);
+      assert.deepEqual(instance.config, config);
+      assert.deepEqual(instance.history, ["older-run"]);
+    }
+    assert.equal(state.instances.at(-1)?.currentRun?.runId, "run-6");
+    assert.deepEqual(state.instances.at(-1)?.currentRun?.database, {
+      name: "prairielearn_test",
+      ephemeral: false,
+    });
+    assert.equal(warnings.mock.calls.length, configurations.length - 1);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

@@ -4,6 +4,10 @@ import type {
   LifecycleState,
 } from "./types.js";
 
+// Allow process-group escalation (15s), database removal, and worktree cleanup.
+export const RUN_STOP_TIMEOUT_MS = 60_000;
+export const RESTART_REQUEST_TIMEOUT_MS = RUN_STOP_TIMEOUT_MS + 10_000;
+
 const ACTIVE_STATES = new Set<LifecycleState>([
   "preparing",
   "starting",
@@ -67,5 +71,8 @@ export function instanceStatus(instance: InstanceRecord): InstanceStatus {
     name: instance.name,
     config: instance.config,
     run: instance.currentRun,
+    ...(instance.unresolvedDatabases?.length
+      ? { unresolvedDatabases: instance.unresolvedDatabases }
+      : {}),
   };
 }

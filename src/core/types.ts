@@ -1,10 +1,23 @@
 export type DockerImageTag = "us-prod-live" | "latest";
 
+export type DatabaseIsolation = "off" | "persistent" | "ephemeral";
+
+export type RunDatabase = {
+  name: string;
+  ephemeral: boolean;
+  cleanupStatus?: "dropped" | "drop_failed";
+};
+
+export type UnresolvedDatabase = {
+  runId: string;
+  database: RunDatabase;
+};
+
 export type RunOptions = {
   path?: string;
   branch?: string | null;
   port?: number;
-  isolated_database: boolean;
+  isolated_database: DatabaseIsolation;
   force_rebuild: boolean;
   local_only: boolean;
   no_watch_upstream: boolean;
@@ -79,6 +92,8 @@ export type WorkerState = {
   exitCode: number | null;
   errorCode: string | null;
   errorMessage: string | null;
+  /** Absent for workers launched before database reporting was added. */
+  database?: RunDatabase | null;
 };
 
 export type RunRecord = WorkerState & {
@@ -94,10 +109,11 @@ export type InstanceRecord = {
   config: LaunchConfig;
   currentRun: RunRecord | null;
   history: string[];
+  unresolvedDatabases?: UnresolvedDatabase[];
 };
 
 export type SupervisorState = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   instances: InstanceRecord[];
   migratedLegacyConfig: boolean;
 };
@@ -107,6 +123,7 @@ export type InstanceStatus = {
   name: string;
   config: LaunchConfig;
   run: RunRecord | null;
+  unresolvedDatabases?: UnresolvedDatabase[];
 };
 
 export type SupervisorStatus = {

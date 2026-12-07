@@ -22,6 +22,7 @@ import {
 } from "../src/cli/tui.tsx";
 import type {
   LaunchConfig,
+  InstanceStatus,
   RunEvent,
   SupervisorStatus,
 } from "../src/core/types.ts";
@@ -31,7 +32,7 @@ const gitConfig: Extract<LaunchConfig, { mode: "git" }> = {
   path: "/PrairieLearn",
   branch: "main",
   port: 3000,
-  isolated_database: false,
+  isolated_database: "off",
   force_rebuild: false,
   local_only: true,
   no_watch_upstream: false,
@@ -141,6 +142,15 @@ test("exposes profile ports and optional Git database isolation", () => {
     configFields(dockerConfig).some((field) => field.key === "port"),
     true,
   );
+  assert.deepEqual(
+    configFields(gitConfig).find((field) => field.key === "isolated_database"),
+    {
+      label: "Isolated database",
+      key: "isolated_database",
+      kind: "choice",
+      choices: ["off", "persistent", "ephemeral"],
+    },
+  );
 });
 
 test("shows only dashboard actions valid for the lifecycle state", () => {
@@ -197,6 +207,7 @@ test("shows backend recovery controls in a dedicated view", () => {
   assert.match(frame, /k kill backend only/);
   assert.match(frame, /x clean stop/);
   assert.match(frame, /r restart/);
+  assert.match(frame, /d databases/);
   assert.match(
     frame,
     /leaves durable workers and PrairieLearn processes running/,
@@ -212,6 +223,107 @@ test("shows backend recovery controls in a dedicated view", () => {
     view.lastFrame() ?? "",
     /Stop all managed instances and the backend\? x confirm · n\/Esc cancel/,
   );
+});
+
+test("backend database details show run snapshots and refresh after reconnection", () => {
+  const config = { ...gitConfig, isolated_database: "ephemeral" as const };
+  const instance: InstanceStatus = {
+    id: "scratch",
+    name: "scratch",
+    config: gitConfig,
+    run: {
+      config,
+      instanceId: "scratch",
+      runId: "run-a",
+      runDir: "/state/run-a",
+      workerSocket: "/tmp/worker.sock",
+      state: "running",
+      pid: 10,
+      childPid: 11,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      exitCode: null,
+      errorCode: null,
+      errorMessage: null,
+      database: { name: "prairielearn_run_a", ephemeral: true },
+    },
+  };
+  const status: SupervisorStatus = {
+    backend: {
+      running: true,
+      pid: 123,
+      protocolVersion: 4,
+      packageVersion: "test",
+    },
+    instances: [
+      instance,
+      { id: "docker", name: "docker", config: dockerConfig, run: null },
+    ],
+  };
+  const view = render(<BackendView connected status={status} />);
+  assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_run_a/);
+  view.rerender(<BackendView connected status={status} showDatabases />);
+  assert.match(
+    view.lastFrame() ?? "",
+    /scratch: prairielearn_run_a \(ephemeral; running\)/,
+  );
+  assert.match(view.lastFrame() ?? "", /docker: not managed/);
+  view.rerender(
+    <BackendView connected={false} status={status} showDatabases />,
+  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_run_a/);
+  assert.match(view.lastFrame() ?? "", /backend not connected/);
+  view.rerender(
+    <BackendView
+      connected
+      status={{
+        ...status,
+        instances: [
+          { ...instance, run: { ...instance.run!, state: "stopped" } },
+        ],
+      }}
+      showDatabases
+    />,
+  );
+  assert.match(
+    view.lastFrame() ?? "",
+    /ephemeral; cleanup unknown; last run, stopped/,
+  );
+  for (const cleanupStatus of ["dropped", "drop_failed"] as const) {
+    view.rerender(
+      <BackendView
+        connected
+        status={{
+          ...status,
+          instances: [
+            {
+              ...instance,
+              run: {
+                ...instance.run!,
+                state: "stopped",
+                database: { ...instance.run!.database!, cleanupStatus },
+              },
+            },
+          ],
+        }}
+        showDatabases
+      />,
+    );
+    assert.match(
+      view.lastFrame() ?? "",
+      cleanupStatus === "dropped"
+        ? /ephemeral; dropped;/
+        : /ephemeral; drop failed;/,
+    );
+  }
+  view.rerender(
+    <BackendView
+      connected
+      status={{ ...status, instances: [] }}
+      showDatabases
+    />,
+  );
+  assert.match(view.lastFrame() ?? "", /No profiles configured/);
 });
 
 test("removes the user-home prefix from titlebar configuration summaries", () => {

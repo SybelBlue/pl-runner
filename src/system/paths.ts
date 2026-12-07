@@ -47,6 +47,7 @@ export function runtimePaths(
   return {
     stateDir,
     runsDir: path.join(stateDir, "runs"),
+    // Keep the historical path so older builds see schema v4 and refuse it.
     stateFile: path.join(stateDir, "state-v3.json"),
     previousStateFile: path.join(stateDir, "state-v2.json"),
     backendSocket: path.join(runtimeDir, "backend-v1.sock"),

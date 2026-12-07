@@ -2,19 +2,22 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { nextAvailablePort } from "../core/instances.js";
+import { migrateDatabaseIsolation } from "../core/database.js";
 import { loadSavedConfig, stateFilePath } from "./state.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
 import type {
+  DatabaseIsolation,
   GitConfig,
   InstanceRecord,
   LaunchConfig,
   RunRecord,
   SupervisorState,
+  UnresolvedDatabase,
   WorkerState,
 } from "../core/types.js";
 
 const EMPTY_STATE: SupervisorState = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   instances: [],
   migratedLegacyConfig: false,
 };
@@ -35,10 +38,14 @@ export async function loadSupervisorState(
   try {
     const parsed = JSON.parse(
       await fs.readFile(paths.stateFile, "utf8"),
-    ) as Partial<SupervisorState>;
-    if (parsed.schemaVersion !== 3)
+    ) as Partial<Omit<SupervisorState, "schemaVersion">> & {
+      schemaVersion?: number;
+    };
+    if (parsed.schemaVersion !== 3 && parsed.schemaVersion !== 4)
       throw new Error("unsupported state version");
-    return normalizeStateV3(parsed);
+    const state = normalizeState(parsed);
+    if (parsed.schemaVersion === 3) await saveSupervisorState(state, env);
+    return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -182,7 +189,9 @@ function dockerHostPort(value: unknown): number | null {
   return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
-function normalizeStateV3(parsed: Partial<SupervisorState>): SupervisorState {
+function normalizeState(
+  parsed: Partial<Omit<SupervisorState, "schemaVersion">>,
+): SupervisorState {
   const instances = Array.isArray(parsed.instances)
     ? parsed.instances
         .filter((item): item is InstanceRecord =>
@@ -197,20 +206,68 @@ function normalizeStateV3(parsed: Partial<SupervisorState>): SupervisorState {
         .map((instance) => ({
           id: instance.id,
           name: instance.name,
-          config: instance.config,
-          currentRun: instance.currentRun ?? null,
+          config: normalizeDatabaseConfig(instance.config),
+          currentRun: normalizeSavedRun(instance.currentRun),
           history: Array.isArray(instance.history)
             ? instance.history.filter(
                 (item): item is string => typeof item === "string",
               )
             : [],
+          ...(Array.isArray(instance.unresolvedDatabases)
+            ? {
+                unresolvedDatabases: normalizeUnresolvedDatabases(
+                  instance.unresolvedDatabases,
+                ),
+              }
+            : {}),
         }))
     : [];
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     instances,
     migratedLegacyConfig: parsed.migratedLegacyConfig === true,
   };
+}
+
+function normalizeSavedRun(value: unknown): RunRecord | null {
+  if (!value) return null;
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const run = value as RunRecord;
+    const config = migrateLaunchConfig(run.config, 3000);
+    if (config) return { ...run, config };
+  }
+  console.warn(
+    "prairielearn: warning: discarding a saved run with invalid or missing configuration",
+  );
+  return null;
+}
+
+function normalizeUnresolvedDatabases(values: unknown[]): UnresolvedDatabase[] {
+  return values.flatMap((value) => {
+    if (!value || typeof value !== "object") return [];
+    const item = value as Partial<UnresolvedDatabase>;
+    const database = item.database;
+    if (
+      typeof item.runId !== "string" ||
+      !database ||
+      typeof database.name !== "string" ||
+      database.ephemeral !== true ||
+      database.cleanupStatus === "dropped"
+    )
+      return [];
+    return [
+      {
+        runId: item.runId,
+        database: {
+          name: database.name,
+          ephemeral: true,
+          ...(database.cleanupStatus === "drop_failed"
+            ? { cleanupStatus: "drop_failed" as const }
+            : {}),
+        },
+      },
+    ];
+  });
 }
 
 function migrateStateV2(previous: SupervisorStateV2): SupervisorState {
@@ -253,10 +310,30 @@ function migrateStateV2(previous: SupervisorStateV2): SupervisorState {
   }
 
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     instances,
     migratedLegacyConfig: previous.migratedLegacyConfig === true,
   };
+}
+
+function normalizeDatabaseConfig(config: LaunchConfig): LaunchConfig {
+  return config.mode === "git"
+    ? {
+        ...config,
+        isolated_database: savedDatabaseIsolation(config.isolated_database),
+      }
+    : config;
+}
+
+function savedDatabaseIsolation(value: unknown): DatabaseIsolation {
+  try {
+    return migrateDatabaseIsolation(value);
+  } catch {
+    console.warn(
+      "prairielearn: warning: invalid saved isolated_database value; using off",
+    );
+    return "off";
+  }
 }
 
 function migrateLaunchConfig(
@@ -271,7 +348,7 @@ function migrateLaunchConfig(
       path: config.path,
       branch: typeof config.branch === "string" ? config.branch : null,
       port: validPort(config.port) ?? fallbackPort,
-      isolated_database: config.isolated_database === true,
+      isolated_database: savedDatabaseIsolation(config.isolated_database),
       force_rebuild: config.force_rebuild === true,
       local_only: config.local_only === true,
       no_watch_upstream: config.no_watch_upstream === true,

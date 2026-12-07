@@ -20,6 +20,7 @@ import {
   instanceNameKey,
   instanceStatus,
   isActive,
+  RUN_STOP_TIMEOUT_MS,
 } from "../core/instances.js";
 import { createLogger } from "../system/logger.js";
 import {
@@ -86,6 +87,7 @@ type SupervisorWorkers = {
   waitForTerminal(
     runDir: string,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<WorkerState | null>;
 };
 
@@ -124,6 +126,7 @@ export class SupervisorError extends Error {
 
 export class Supervisor {
   private stateQueue: Promise<void> = Promise.resolve();
+  private pendingRestarts = new Map<string, AbortController>();
 
   private constructor(
     private state: SupervisorState,
@@ -204,6 +207,7 @@ export class Supervisor {
       const name = this.parseInstanceName(input.name);
       const config = this.parseConfig(input.config);
       this.assertUniqueProfile(name, config, instance.id);
+      this.cancelRestart(instance.id);
       instance.name = name;
       instance.config = config;
       await this.dependencies.persistence.save(this.state);
@@ -226,6 +230,7 @@ export class Supervisor {
       this.state.instances = this.state.instances.filter(
         (candidate) => candidate.id !== instance.id,
       );
+      this.cancelRestart(instance.id);
       await this.dependencies.persistence.save(this.state);
       await this.dependencies.persistence.deleteRuns(instance);
       return { deletedId: instance.id };
@@ -237,6 +242,12 @@ export class Supervisor {
   ): Promise<BackendResult<"instance.start">> {
     return this.enqueue(async () => {
       await this.refreshUnlocked();
+      if (this.pendingRestarts.has(input.instanceId)) {
+        throw new SupervisorError(
+          "ACTIVE_INSTANCE_CONFLICT",
+          "a restart is already in progress for this instance",
+        );
+      }
       return this.startUnlocked(input);
     });
   }
@@ -246,30 +257,87 @@ export class Supervisor {
   ): Promise<BackendResult<"instance.stop">> {
     return this.enqueue(async () => {
       await this.refreshUnlocked();
+      this.cancelRestart(input.instanceId);
       return this.stopUnlocked(input.instanceId);
     });
   }
 
-  restartInstance(
+  async restartInstance(
     input: BackendPayload<"instance.restart">,
   ): Promise<BackendResult<"instance.restart">> {
-    return this.enqueue(async () => {
-      await this.refreshUnlocked();
-      const instance = this.requireInstance(input.instanceId);
-      const current = instance.currentRun;
-      if (!current || current.state === "stopped") {
+    const token = new AbortController();
+    const deadline = this.dependencies.now().getTime() + RUN_STOP_TIMEOUT_MS;
+    const remaining = () =>
+      Math.max(0, deadline - this.dependencies.now().getTime());
+    const checkDeadline = () => {
+      if (remaining() === 0)
         throw new SupervisorError(
-          "NOT_RUNNING",
-          `instance ${instance.name} has no active or failed run; use \`pl start\``,
+          "STOP_TIMEOUT",
+          "restart deadline expired while waiting for the supervisor or cleanup; no replacement was started",
+        );
+    };
+    try {
+      const current = await this.enqueue(async () => {
+        await this.refreshUnlocked();
+        checkDeadline();
+        const instance = this.requireInstance(input.instanceId);
+        if (this.pendingRestarts.has(instance.id)) {
+          throw new SupervisorError(
+            "ACTIVE_INSTANCE_CONFLICT",
+            "a restart is already in progress for this instance",
+          );
+        }
+        const run = instance.currentRun;
+        if (!run || run.state === "stopped") {
+          throw new SupervisorError(
+            "NOT_RUNNING",
+            `instance ${instance.name} has no active or failed run; use \`pl start\``,
+          );
+        }
+        this.pendingRestarts.set(instance.id, token);
+        if (isActive(run.state)) await this.stopUnlocked(instance.id);
+        return {
+          runId: run.runId,
+          runDir: run.runDir,
+          active: isActive(run.state),
+        };
+      });
+      // Cleanup may be slow. Keep the state queue available to other requests.
+      if (current.active) {
+        await this.dependencies.workers.waitForTerminal(
+          current.runDir,
+          remaining(),
+          token.signal,
         );
       }
-      if (isActive(current.state)) {
-        await this.stopUnlocked(instance.id);
-        await this.dependencies.workers.waitForTerminal(current.runDir, 17_000);
+      return await this.enqueue(async () => {
+        if (this.pendingRestarts.get(input.instanceId) !== token) {
+          throw new SupervisorError(
+            "ACTIVE_INSTANCE_CONFLICT",
+            "restart was cancelled by another instance operation",
+          );
+        }
         await this.refreshUnlocked();
-      }
-      return this.startUnlocked(input);
-    });
+        checkDeadline();
+        const instance = this.requireInstance(input.instanceId);
+        if (instance.currentRun?.runId !== current.runId) {
+          throw new SupervisorError(
+            "ACTIVE_INSTANCE_CONFLICT",
+            "the current run changed while restarting",
+          );
+        }
+        if (instance.currentRun && isActive(instance.currentRun.state)) {
+          throw new SupervisorError(
+            "STOP_TIMEOUT",
+            `instance ${instance.name} is still stopping after ${RUN_STOP_TIMEOUT_MS / 1000}s; cleanup may still be running, retry restart once it finishes`,
+          );
+        }
+        return this.startUnlocked(input, deadline);
+      });
+    } finally {
+      if (this.pendingRestarts.get(input.instanceId) === token)
+        this.pendingRestarts.delete(input.instanceId);
+    }
   }
 
   inspectHost(
@@ -317,15 +385,23 @@ export class Supervisor {
   }
 
   shutdown(): Promise<BackendResult<"backend.shutdown">> {
-    return this.enqueue(() =>
-      Promise.resolve({
+    return this.enqueue(async () => {
+      for (const instanceId of this.pendingRestarts.keys())
+        this.cancelRestart(instanceId);
+      return {
         accepted: true as const,
         activeInstancesPreserved: this.state.instances.filter(
           (instance) =>
             instance.currentRun && isActive(instance.currentRun.state),
         ).length,
-      }),
-    );
+      };
+    });
+  }
+
+  private cancelRestart(instanceId: string): void {
+    const pending = this.pendingRestarts.get(instanceId);
+    this.pendingRestarts.delete(instanceId);
+    pending?.abort();
   }
 
   private enqueue<T>(action: () => Promise<T>): Promise<T> {
@@ -425,6 +501,7 @@ export class Supervisor {
   private async startUnlocked(
     input:
       BackendPayload<"instance.start"> | BackendPayload<"instance.restart">,
+    deadline?: number,
   ): Promise<RunRecord> {
     const instance = this.requireInstance(input.instanceId);
     if (instance.currentRun && isActive(instance.currentRun.state))
@@ -439,8 +516,27 @@ export class Supervisor {
         },
       );
     }
+    if (deadline !== undefined && this.dependencies.now().getTime() >= deadline)
+      throw new SupervisorError(
+        "STOP_TIMEOUT",
+        "restart deadline expired before preparing the replacement",
+      );
 
-    if (instance.currentRun) instance.history.push(instance.currentRun.runId);
+    if (instance.currentRun) {
+      const previous = instance.currentRun;
+      if (
+        previous.database?.ephemeral &&
+        previous.database.cleanupStatus !== "dropped"
+      ) {
+        const unresolved = instance.unresolvedDatabases ?? [];
+        if (!unresolved.some((item) => item.runId === previous.runId))
+          instance.unresolvedDatabases = [
+            ...unresolved,
+            { runId: previous.runId, database: { ...previous.database } },
+          ];
+      }
+      instance.history.push(previous.runId);
+    }
     const runId = this.dependencies.createId();
     const location = await this.dependencies.persistence.prepareRun(runId);
     const now = this.nowIso();
@@ -477,6 +573,18 @@ export class Supervisor {
     await this.dependencies.persistence.prune(this.state, 5);
     await this.dependencies.persistence.save(this.state);
 
+    if (
+      deadline !== undefined &&
+      this.dependencies.now().getTime() >= deadline
+    ) {
+      record.state = "failed";
+      record.exitCode = 1;
+      record.errorCode = "STOP_TIMEOUT";
+      record.errorMessage = "restart deadline expired before worker startup";
+      record.updatedAt = this.nowIso();
+      await this.dependencies.persistence.save(this.state);
+      throw new SupervisorError("STOP_TIMEOUT", record.errorMessage);
+    }
     record.pid = this.dependencies.workers.spawn(location.requestFile);
     record.updatedAt = this.nowIso();
     instance.currentRun = record;
@@ -758,9 +866,10 @@ function requestWorker(
 async function waitForTerminal(
   runDir: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<WorkerState | null> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !signal?.aborted) {
     const state = await loadWorkerState(runDir);
     if (state && !isActive(state.state)) return state;
     await new Promise((resolve) => setTimeout(resolve, 100));

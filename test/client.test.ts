@@ -4,7 +4,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { cleanStopBackend } from "../src/cli/client.ts";
+import {
+  cleanStopBackend,
+  waitForTerminal,
+  requestBackend,
+} from "../src/cli/client.ts";
 import { PROTOCOL_VERSION } from "../src/core/protocol.ts";
 import type {
   LifecycleState,
@@ -13,7 +17,7 @@ import type {
 } from "../src/core/types.ts";
 import { runtimePaths } from "../src/system/paths.ts";
 
-test("clean stop waits for managed processes before shutting down the backend", async () => {
+test("clean stop allows slow cleanup and never shuts down a still-stopping backend", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-client-test-"));
   const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
   const previousState = process.env.PRAIRIELEARN_STATE_DIR;
@@ -23,6 +27,7 @@ test("clean stop waits for managed processes before shutting down the backend", 
 
   const requests: string[] = [];
   let runState: LifecycleState = "running";
+  let stopPolls = 0;
   const run: RunRecord = {
     instanceId: "instance-1",
     runId: "run-1",
@@ -87,9 +92,14 @@ test("clean stop waits for managed processes before shutting down the backend", 
         request.type === "backend.status" ||
         request.type === "status.get"
       ) {
+        if (request.type === "status.get" && runState === "stopping") {
+          stopPolls += 1;
+          if (stopPolls === 1) t.mock.timers.tick(25_000);
+          else runState = "stopped";
+        }
         result = status();
       } else if (request.type === "instance.stop") {
-        runState = "stopped";
+        runState = "stopping";
         result = { ...run, state: "stopping" };
       } else if (request.type === "backend.shutdown") {
         result = { accepted: true, activeInstancesPreserved: 0 };
@@ -110,6 +120,14 @@ test("clean stop waits for managed processes before shutting down the backend", 
       server.once("error", reject);
       server.listen(socketPath, () => resolve());
     });
+    t.mock.timers.enable({ apis: ["Date"] });
+    await assert.rejects(
+      waitForTerminal("instance-1", "run-1", 0),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "STOP_TIMEOUT",
+    );
     const result = await cleanStopBackend();
     assert.deepEqual(result, {
       backendPid: 100,
@@ -119,6 +137,7 @@ test("clean stop waits for managed processes before shutting down the backend", 
       "hello",
       "backend.status",
       "instance.stop",
+      "status.get",
       "status.get",
       "backend.status",
       "backend.shutdown",
@@ -132,6 +151,82 @@ test("clean stop waits for managed processes before shutting down the backend", 
     else process.env.PRAIRIELEARN_RUNTIME_DIR = previousRuntime;
     if (previousState === undefined) delete process.env.PRAIRIELEARN_STATE_DIR;
     else process.env.PRAIRIELEARN_STATE_DIR = previousState;
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("restart requests remain pending beyond the usual RPC deadline during cleanup", async (t) => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-restart-client-"),
+  );
+  const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
+  process.env.PRAIRIELEARN_RUNTIME_DIR = directory;
+  let announceRequest!: () => void;
+  const requestReceived = new Promise<void>((resolve) => {
+    announceRequest = resolve;
+  });
+  let reply: (() => void) | undefined;
+  const server = net.createServer((socket) => {
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      const request = JSON.parse(buffer.slice(0, newline)) as {
+        id: string;
+        type: string;
+      };
+      const respond = (result: unknown) =>
+        socket.end(
+          `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result })}\n`,
+        );
+      if (request.type === "hello")
+        respond({ protocolVersion: PROTOCOL_VERSION });
+      else {
+        assert.equal(request.type, "instance.restart");
+        reply = () => {
+          reply = undefined;
+          respond({ runId: "new-run" });
+        };
+        announceRequest();
+      }
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(runtimePaths().backendSocket, resolve);
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let settled = false;
+    const pending = requestBackend("instance.restart", {
+      instanceId: "instance-1",
+    }).then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    await requestReceived;
+    t.mock.timers.tick(31_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    reply!();
+    const result = await pending;
+    assert.ok(result && typeof result === "object" && "runId" in result);
+    assert.equal(result.runId, "new-run");
+  } finally {
+    reply?.();
+    if (server.listening)
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (previousRuntime === undefined)
+      delete process.env.PRAIRIELEARN_RUNTIME_DIR;
+    else process.env.PRAIRIELEARN_RUNTIME_DIR = previousRuntime;
     await fs.rm(directory, { recursive: true, force: true });
   }
 });

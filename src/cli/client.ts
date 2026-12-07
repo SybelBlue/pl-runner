@@ -5,7 +5,11 @@ import { spawn } from "node:child_process";
 import { nodeEntrypoint } from "../system/entrypoint.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
 import { runCommand } from "../system/process.js";
-import { isActive } from "../core/instances.js";
+import {
+  isActive,
+  RUN_STOP_TIMEOUT_MS,
+  RESTART_REQUEST_TIMEOUT_MS,
+} from "../core/instances.js";
 import {
   PROTOCOL_VERSION,
   RemoteError,
@@ -52,7 +56,8 @@ export async function requestBackend<K extends BackendOperation>(
     socket,
     type,
     payload,
-    options.timeoutMs ?? 30_000,
+    options.timeoutMs ??
+      (type === "instance.restart" ? RESTART_REQUEST_TIMEOUT_MS : 30_000),
   );
   if (type === "backend.shutdown") compatibilityCheck = null;
   return result;
@@ -252,7 +257,7 @@ export async function waitForStart(
 export async function waitForTerminal(
   instanceId: string,
   runId: string,
-  timeoutMs = 20_000,
+  timeoutMs = RUN_STOP_TIMEOUT_MS,
 ): Promise<SupervisorStatus> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -269,7 +274,10 @@ export async function waitForTerminal(
       return status;
     await delay(100);
   }
-  return requestBackend("status.get", {});
+  throw new RemoteError(
+    "STOP_TIMEOUT",
+    `instance ${instanceId} run ${runId} did not stop within ${timeoutMs / 1000}s; cleanup may still be running`,
+  );
 }
 
 export async function subscribeLogs(
@@ -375,7 +383,7 @@ async function checkCompatibility(
   }
   const version = await probeProtocol(socket);
   if (version === PROTOCOL_VERSION) return;
-  if (version !== 1 && version !== 2) {
+  if (version !== 1 && version !== 2 && version !== 3) {
     throw new RemoteError(
       "PROTOCOL_MISMATCH",
       `unsupported backend protocol: ${version}`,
@@ -431,7 +439,7 @@ function probeProtocol(socket: net.Socket): Promise<number> {
 
 function sendLegacyShutdown(
   socket: net.Socket,
-  protocol: 1 | 2,
+  protocol: 1 | 2 | 3,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const id = randomUUID();
