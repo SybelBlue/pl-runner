@@ -25,7 +25,7 @@ complete -c pl -n '__fish_seen_subcommand_from run' -s f -l force-rebuild -d 'Ru
 complete -c pl -n '__fish_seen_subcommand_from run' -s l -l local-only -d 'Skip git pull before launch'
 complete -c pl -n '__fish_seen_subcommand_from run' -s p -l path -r -F -d 'PrairieLearn server checkout path'
 complete -c pl -n '__fish_seen_subcommand_from run' -l port -r -d 'Host TCP port'
-complete -c pl -n '__fish_seen_subcommand_from run' -l isolated-database -a 'off persistent ephemeral' -d 'Database isolation mode (bare flag: persistent)'
+complete -c pl -n '__fish_seen_subcommand_from run' -l isolated-database -x -a 'off persistent ephemeral' -d 'Database isolation mode (bare flag: persistent)'
 complete -c pl -n '__fish_seen_subcommand_from run' -s q -l quiet -d 'Suppress PrairieLearn launcher output'
 complete -c pl -n '__fish_seen_subcommand_from run' -s w -l no-watch-upstream -d 'Disable upstream polling and auto-restart'
 complete -c pl -n '__fish_seen_subcommand_from run' -l allow-pull-failure -d 'Continue after git pull fails'

@@ -179,6 +179,102 @@ test("overlays a stable database name only when isolation is enabled", async () 
   }
 });
 
+test("only explicit connection settings override inherited PostgreSQL environment variables", async () => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-postgres-connection-test-"),
+  );
+  const source = path.join(directory, "source.json");
+  const env = {
+    ...process.env,
+    PL_CONFIG_PATH: source,
+    PGHOST: "inherited.host",
+    PGPORT: "6543",
+    PGUSER: "inherited_user",
+    PGPASSWORD: "inherited-test-password",
+    PATH: directory,
+  };
+  const options = {
+    launchPath: directory,
+    runDir: directory,
+    instanceId: "instance-a",
+    runId: "run-a",
+    port: 3000,
+    isolatedDatabase: "ephemeral" as const,
+    env,
+  };
+  try {
+    await fs.writeFile(source, "{}");
+    const inherited = await writeEffectivePrairieLearnConfig(options);
+    assert.deepEqual(inherited.postgresqlEnv, {});
+    await fs.writeFile(
+      source,
+      JSON.stringify({
+        postgresqlHost: "configured.host",
+        postgresqlPort: 5433,
+        postgresqlUser: "configured_user",
+        postgresqlPassword: "configured-test-password",
+      }),
+    );
+    const configured = await writeEffectivePrairieLearnConfig(options);
+    assert.deepEqual(configured.postgresqlEnv, {
+      PGHOST: "configured.host",
+      PGPORT: "5433",
+      PGUSER: "configured_user",
+      PGPASSWORD: "configured-test-password",
+    });
+    const calls = path.join(directory, "calls");
+    for (const command of ["psql", "createdb", "dropdb"]) {
+      await fs.writeFile(
+        path.join(directory, command),
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then exit 0; fi
+printf '%s|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" "$*" >> "$DB_CALLS"
+echo 1
+`,
+        { mode: 0o755 },
+      );
+    }
+    const connectionEnv = {
+      ...env,
+      ...configured.postgresqlEnv,
+      DB_CALLS: calls,
+    };
+    await ensureIsolatedDatabase(
+      configured.databaseName!,
+      logger,
+      connectionEnv,
+    );
+    await createEphemeralDatabase(
+      configured.databaseName!,
+      logger,
+      connectionEnv,
+    );
+    await dropEphemeralDatabase(
+      configured.databaseName!,
+      logger,
+      connectionEnv,
+    );
+    const records = (await fs.readFile(calls, "utf8")).trim().split("\n");
+    assert.equal(records.length, 3);
+    for (const record of records) {
+      const [host, port, user, password, args] = record.split("|");
+      assert.deepEqual(
+        [host, port, user, password],
+        [
+          "configured.host",
+          "5433",
+          "configured_user",
+          "configured-test-password",
+        ],
+      );
+      assert.match(args, /^-U configured_user /);
+      assert.doesNotMatch(args, /configured-test-password/);
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("creates a missing isolated database and reports missing PostgreSQL tools", async () => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "pl-isolated-db-test-"),

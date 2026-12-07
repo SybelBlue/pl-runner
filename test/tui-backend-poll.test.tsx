@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import React from "react";
+import { render } from "ink-testing-library";
+import { App } from "../src/cli/tui.tsx";
+import { PROTOCOL_VERSION } from "../src/core/protocol.ts";
+import { runtimePaths } from "../src/system/paths.ts";
+import type { GitLaunchConfig, SupervisorStatus } from "../src/core/types.ts";
+
+test(
+  "database panel recovers from a failed poll without leaving the backend view",
+  { timeout: 10_000 },
+  async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-tui-db-"));
+    const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
+    process.env.PRAIRIELEARN_RUNTIME_DIR = directory;
+    const config: GitLaunchConfig = {
+      mode: "git",
+      path: "/pl",
+      branch: null,
+      port: 3000,
+      isolated_database: "ephemeral",
+      force_rebuild: false,
+      local_only: true,
+      no_watch_upstream: true,
+      quiet: false,
+    };
+    const status: SupervisorStatus = {
+      backend: {
+        running: true,
+        pid: 100,
+        protocolVersion: PROTOCOL_VERSION,
+        packageVersion: "test",
+      },
+      instances: [
+        {
+          id: "scratch",
+          name: "scratch",
+          config,
+          run: {
+            config,
+            instanceId: "scratch",
+            runId: "run-1",
+            runDir: "/runs/run-1",
+            workerSocket: "/tmp/worker.sock",
+            state: "stopped",
+            pid: 10,
+            childPid: null,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            exitCode: 0,
+            errorCode: null,
+            errorMessage: null,
+            database: { name: "prairielearn_scratch_test", ephemeral: true },
+          },
+        },
+      ],
+    };
+    let polls = 0;
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      let buffer = "";
+      socket.on("data", (chunk: string) => {
+        buffer += chunk;
+        const newline = buffer.indexOf("\n");
+        if (newline < 0) return;
+        const request = JSON.parse(buffer.slice(0, newline)) as {
+          id: string;
+          type: string;
+        };
+        if (request.type === "backend.status" && ++polls === 1) {
+          socket.end(
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "INTERNAL_ERROR", message: "transient status failure" } })}\n`,
+          );
+        } else {
+          const result =
+            request.type === "hello"
+              ? status.backend
+              : request.type === "logs.tail"
+                ? []
+                : status;
+          socket.end(
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result })}\n`,
+          );
+        }
+      });
+    });
+    let view: ReturnType<typeof render> | undefined;
+    const waitUntil = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 5_000;
+      while (!predicate()) {
+        assert.ok(
+          Date.now() < deadline,
+          view?.lastFrame() ?? "UI did not become ready",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(runtimePaths().backendSocket, resolve);
+      });
+      view = render(<App />);
+      await waitUntil(() => /backend connected/.test(view?.lastFrame() ?? ""));
+      view.stdin.write("b");
+      await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
+      view.stdin.write("d");
+      await waitUntil(() =>
+        /transient status failure/.test(view?.lastFrame() ?? ""),
+      );
+      assert.match(view.lastFrame() ?? "", /backend not connected/);
+      await waitUntil(
+        () =>
+          polls >= 2 &&
+          /prairielearn_scratch_test/.test(view?.lastFrame() ?? ""),
+      );
+      assert.match(view.lastFrame() ?? "", /State: connected/);
+      assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
+      view.stdin.write("b");
+      await waitUntil(() =>
+        /PrairieLearn Host Manager/.test(view?.lastFrame() ?? ""),
+      );
+      view.stdin.write("\u007f");
+      await waitUntil(() =>
+        /persistent databases are kept/.test(view?.lastFrame() ?? ""),
+      );
+    } finally {
+      view?.unmount();
+      if (server.listening)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousRuntime === undefined)
+        delete process.env.PRAIRIELEARN_RUNTIME_DIR;
+      else process.env.PRAIRIELEARN_RUNTIME_DIR = previousRuntime;
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  },
+);

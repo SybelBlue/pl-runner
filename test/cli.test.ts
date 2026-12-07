@@ -78,9 +78,22 @@ test("parses isolation modes and backend database options", () => {
     ]);
     assert.equal(parsed.options.isolated_database, mode);
     assert.equal(parsed.options.path, "/pl");
+    assert.equal(
+      parseArgs(["run", `--isolated-database=${mode}`]).options
+        .isolated_database,
+      mode,
+    );
   }
   assert.throws(
     () => parseArgs(["run", "--isolated-database", "temporary"]),
+    /must be off, persistent, or ephemeral/,
+  );
+  assert.throws(
+    () => parseArgs(["run", "--isolated-database="]),
+    /must be off, persistent, or ephemeral/,
+  );
+  assert.throws(
+    () => parseArgs(["run", "--isolated-database=temporary"]),
     /must be off, persistent, or ephemeral/,
   );
   const parsed = parseArgs([

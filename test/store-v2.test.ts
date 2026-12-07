@@ -164,7 +164,8 @@ test("preserves a v2 current run and gives a distinct saved config a free port",
   }
 });
 
-test("normalizes v3 profile and run isolation without losing database metadata", async () => {
+test("normalizes v3 profile and run isolation without losing database metadata", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "pl-store-isolation-test-"),
   );
@@ -194,7 +195,7 @@ test("normalizes v3 profile and run isolation without losing database metadata",
       JSON.stringify({
         schemaVersion: 3,
         migratedLegacyConfig: true,
-        instances: [true, false, undefined, "ephemeral"].map(
+        instances: [true, false, undefined, "ephemeral", "shared", 1].map(
           (value, index) => ({
             id: `instance-${index}`,
             name: `profile-${index}`,
@@ -216,7 +217,7 @@ test("normalizes v3 profile and run isolation without losing database metadata",
         (instance) =>
           instance.config.mode === "git" && instance.config.isolated_database,
       ),
-      ["persistent", "off", "off", "ephemeral"],
+      ["persistent", "off", "off", "ephemeral", "off", "off"],
     );
     assert.deepEqual(
       state.instances.map(
@@ -224,9 +225,60 @@ test("normalizes v3 profile and run isolation without losing database metadata",
           instance.currentRun?.config.mode === "git" &&
           instance.currentRun.config.isolated_database,
       ),
-      ["persistent", "off", "off", "ephemeral"],
+      ["persistent", "off", "off", "ephemeral", "off", "off"],
     );
     assert.deepEqual(state.instances[3]?.currentRun?.database, database);
+    assert.equal(warnings.mock.calls.length, 4);
+    assert.match(
+      String(warnings.mock.calls[0]?.arguments[0]),
+      /invalid saved isolated_database.*using off/,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("unknown v2 isolation values do not prevent saved or running profiles from loading", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-store-unknown-test-"),
+  );
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+  };
+  const config = {
+    mode: "git",
+    path: "/saved",
+    branch: null,
+    port: 3000,
+    isolated_database: "shared",
+  };
+  try {
+    await fs.mkdir(env.PRAIRIELEARN_STATE_DIR);
+    await fs.writeFile(
+      runtimePaths(env).previousStateFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        savedConfig: config,
+        currentRun: {
+          runId: "current",
+          state: "running",
+          config: { ...config, path: "/current", isolated_database: 1 },
+        },
+      }),
+    );
+    const state = await loadSupervisorState(env);
+    assert.equal(state.instances.length, 2);
+    for (const instance of state.instances) {
+      assert.equal(
+        instance.config.mode === "git" && instance.config.isolated_database,
+        "off",
+      );
+    }
+    assert.equal(state.instances[0]?.currentRun?.state, "running");
+    assert.equal(warnings.mock.calls.length, 2);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

@@ -20,6 +20,7 @@ import {
   instanceNameKey,
   instanceStatus,
   isActive,
+  RUN_STOP_TIMEOUT_MS,
 } from "../core/instances.js";
 import { createLogger } from "../system/logger.js";
 import {
@@ -265,8 +266,17 @@ export class Supervisor {
       }
       if (isActive(current.state)) {
         await this.stopUnlocked(instance.id);
-        await this.dependencies.workers.waitForTerminal(current.runDir, 17_000);
+        await this.dependencies.workers.waitForTerminal(
+          current.runDir,
+          RUN_STOP_TIMEOUT_MS,
+        );
         await this.refreshUnlocked();
+        if (instance.currentRun && isActive(instance.currentRun.state)) {
+          throw new SupervisorError(
+            "STOP_TIMEOUT",
+            `instance ${instance.name} is still stopping after ${RUN_STOP_TIMEOUT_MS / 1000}s; cleanup may still be running, retry restart once it finishes`,
+          );
+        }
       }
       return this.startUnlocked(input);
     });

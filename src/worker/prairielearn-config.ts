@@ -9,6 +9,7 @@ import type { DatabaseIsolation, Logger } from "../core/types.js";
 export type EffectiveConfig = {
   path: string;
   databaseName: string | null;
+  postgresqlEnv: NodeJS.ProcessEnv;
 };
 
 export async function writeEffectivePrairieLearnConfig(options: {
@@ -45,12 +46,29 @@ export async function writeEffectivePrairieLearnConfig(options: {
         : isolatedDatabaseName(options.instanceId);
   config.serverPort = String(options.port);
   if (databaseName) config.postgresqlDatabase = databaseName;
+  const postgresqlEnv: NodeJS.ProcessEnv = {};
+  // Forward only explicit settings; leave unspecified libpq settings inherited.
+  for (const [key, variable] of [
+    ["postgresqlHost", "PGHOST"],
+    ["postgresqlPort", "PGPORT"],
+    ["postgresqlUser", "PGUSER"],
+    ["postgresqlPassword", "PGPASSWORD"],
+  ]) {
+    const value = config[key];
+    if (value == null) continue;
+    if (
+      typeof value !== "string" &&
+      !(key === "postgresqlPort" && typeof value === "number")
+    )
+      throw new Error(`invalid PrairieLearn connection setting: ${key}`);
+    postgresqlEnv[variable] = String(value);
+  }
 
   const configPath = path.join(options.runDir, "prairielearn-config.json");
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, {
     mode: 0o600,
   });
-  return { path: configPath, databaseName };
+  return { path: configPath, databaseName, postgresqlEnv };
 }
 
 export async function ensureIsolatedDatabase(
@@ -61,7 +79,7 @@ export async function ensureIsolatedDatabase(
   const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName.replaceAll("'", "''")}'`;
   const check = await runCommand(
     "psql",
-    ["-U", "postgres", "-d", "postgres", "-Atqc", query],
+    ["-U", env.PGUSER ?? "postgres", "-d", "postgres", "-Atqc", query],
     { env },
   );
   if (check.status === 127)
@@ -75,7 +93,7 @@ export async function ensureIsolatedDatabase(
   logger.info(`creating isolated PostgreSQL database ${databaseName}...`);
   const create = await runCommand(
     "createdb",
-    ["-U", "postgres", databaseName],
+    ["-U", env.PGUSER ?? "postgres", databaseName],
     { env },
   );
   if (create.status === 0) return;
@@ -85,7 +103,7 @@ export async function ensureIsolatedDatabase(
   // A concurrent creator may have won the race. Verify before reporting failure.
   const recheck = await runCommand(
     "psql",
-    ["-U", "postgres", "-d", "postgres", "-Atqc", query],
+    ["-U", env.PGUSER ?? "postgres", "-d", "postgres", "-Atqc", query],
     { env },
   );
   if (recheck.status === 0 && recheck.stdout.trim() === "1") return;
@@ -108,7 +126,7 @@ export async function createEphemeralDatabase(
   // Unlike persistent databases, an ephemeral database must never be reused.
   const create = await runCommand(
     "createdb",
-    ["-U", "postgres", databaseName],
+    ["-U", env.PGUSER ?? "postgres", databaseName],
     { env },
   );
   if (create.status === 127)
@@ -128,7 +146,7 @@ export async function dropEphemeralDatabase(
   logger.info(`dropping ephemeral PostgreSQL database ${databaseName}...`);
   const drop = await runCommand(
     "dropdb",
-    ["-U", "postgres", "--if-exists", "--force", databaseName],
+    ["-U", env.PGUSER ?? "postgres", "--if-exists", "--force", databaseName],
     { env },
   );
   if (drop.status !== 0)

@@ -6,6 +6,7 @@ import { migrateDatabaseIsolation } from "../core/database.js";
 import { loadSavedConfig, stateFilePath } from "./state.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
 import type {
+  DatabaseIsolation,
   GitConfig,
   InstanceRecord,
   LaunchConfig,
@@ -269,9 +270,20 @@ function normalizeDatabaseConfig(config: LaunchConfig): LaunchConfig {
   return config.mode === "git"
     ? {
         ...config,
-        isolated_database: migrateDatabaseIsolation(config.isolated_database),
+        isolated_database: savedDatabaseIsolation(config.isolated_database),
       }
     : config;
+}
+
+function savedDatabaseIsolation(value: unknown): DatabaseIsolation {
+  try {
+    return migrateDatabaseIsolation(value);
+  } catch {
+    console.warn(
+      "prairielearn: warning: invalid saved isolated_database value; using off",
+    );
+    return "off";
+  }
 }
 
 function migrateLaunchConfig(
@@ -286,7 +298,7 @@ function migrateLaunchConfig(
       path: config.path,
       branch: typeof config.branch === "string" ? config.branch : null,
       port: validPort(config.port) ?? fallbackPort,
-      isolated_database: migrateDatabaseIsolation(config.isolated_database),
+      isolated_database: savedDatabaseIsolation(config.isolated_database),
       force_rebuild: config.force_rebuild === true,
       local_only: config.local_only === true,
       no_watch_upstream: config.no_watch_upstream === true,

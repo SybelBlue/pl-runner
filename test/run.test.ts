@@ -391,17 +391,21 @@ test("database cleanup follows run lifetime and never drops unowned databases", 
 case "$3" in
   start-postgres) exit 0 ;;
   deps) exit "\${DEPS_STATUS:-0}" ;;
-  dev) printf 'server-exited\\n' >> "$DB_CALLS"; exit "\${SERVER_STATUS:-0}" ;;
+  dev)
+    printf 'server|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
+    printf 'server-exited\\n' >> "$DB_CALLS"; exit "\${SERVER_STATUS:-0}" ;;
 esac
 `,
     psql: "#!/bin/sh\necho 1\n",
     createdb: `#!/bin/sh
 printf 'create %s\\n' "$3" >> "$DB_CALLS"
+printf 'create|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
 if [ "\${CREATE_STATUS:-0}" != 0 ]; then echo 'database already exists' >&2; exit 1; fi
 `,
     dropdb: `#!/bin/sh
 if [ "$1" = "--version" ]; then exit 0; fi
 printf 'drop %s\\n' "$5" >> "$DB_CALLS"
+printf 'drop|%s|%s|%s|%s\\n' "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" >> "$DB_CONNECTIONS"
 exit "\${DROP_STATUS:-0}"
 `,
   };
@@ -420,8 +424,15 @@ exit "\${DROP_STATUS:-0}"
     create?: string;
     drop?: string;
     stop?: boolean;
+    connection?: boolean;
   }> = [
     { name: "clean exit", mode: "ephemeral", status: 0 },
+    {
+      name: "configured connection",
+      mode: "ephemeral",
+      status: 0,
+      connection: true,
+    },
     { name: "server failure", mode: "ephemeral", server: "42", status: 42 },
     { name: "preparation failure", mode: "ephemeral", deps: "23", status: 23 },
     { name: "stop after creation", mode: "ephemeral", stop: true, status: 130 },
@@ -443,7 +454,22 @@ exit "\${DROP_STATUS:-0}"
         process.env.DEPS_STATUS = scenario.deps ?? "0";
         const runDir = path.join(directory, `run-${index}`);
         const callsFile = path.join(runDir, "calls");
+        const connections = path.join(runDir, "connections");
+        const source = path.join(runDir, "source.json");
         await fs.mkdir(runDir);
+        await fs.writeFile(
+          source,
+          JSON.stringify(
+            scenario.connection
+              ? {
+                  postgresqlHost: "db.example.test",
+                  postgresqlPort: 5433,
+                  postgresqlUser: "configured_user",
+                  postgresqlPassword: "test-password",
+                }
+              : {},
+          ),
+        );
         await fs.writeFile(callsFile, "");
         let database: RunDatabase | null | undefined;
         let failure: string | undefined;
@@ -474,6 +500,12 @@ exit "\${DROP_STATUS:-0}"
             env: {
               ...process.env,
               DB_CALLS: callsFile,
+              DB_CONNECTIONS: connections,
+              PL_CONFIG_PATH: source,
+              PGHOST: "inherited.host",
+              PGPORT: "6543",
+              PGUSER: "inherited_user",
+              PGPASSWORD: "inherited-password",
               SERVER_STATUS: scenario.server ?? "0",
               DEPS_STATUS: scenario.deps ?? "0",
               CREATE_STATUS: scenario.create ?? "0",
@@ -483,6 +515,17 @@ exit "\${DROP_STATUS:-0}"
         );
         assert.equal(status, scenario.status);
         const calls = await fs.readFile(callsFile, "utf8");
+        if (scenario.connection) {
+          assert.equal(
+            await fs.readFile(connections, "utf8"),
+            ["create", "server", "drop"]
+              .map(
+                (command) =>
+                  `${command}|db.example.test|5433|configured_user|test-password\n`,
+              )
+              .join(""),
+          );
+        }
         if (scenario.create) {
           assert.equal(failure, "DATABASE_PREPARATION_FAILED");
           assert.equal(database, undefined);

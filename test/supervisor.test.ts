@@ -13,6 +13,7 @@ import type {
   SupervisorState,
   WorkerState,
 } from "../src/core/types.ts";
+import { RUN_STOP_TIMEOUT_MS } from "../src/core/instances.ts";
 
 const dockerConfig = (port: number): LaunchConfig => ({
   mode: "docker",
@@ -239,6 +240,69 @@ test("supervisor marks an unreachable durable worker as failed", async () => {
   assert.equal(status.instances[0]?.run?.state, "failed");
   assert.equal(status.instances[0]?.run?.errorCode, "WORKER_RECOVERY_FAILED");
   assert.equal(harness.saved.length, 1);
+});
+
+test("restart waits for cleanup and reports a timeout instead of returning the old stopping run", async () => {
+  const record = runRecord(
+    "instance-1",
+    "run-1",
+    "running",
+    "2026-01-01T00:00:10.000Z",
+  );
+  record.config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    isolated_database: "ephemeral",
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: true,
+  };
+  const state: SupervisorState = {
+    schemaVersion: 3,
+    migratedLegacyConfig: true,
+    instances: [
+      { ...instanceRecord("instance-1", record), config: record.config },
+    ],
+  };
+  let terminal = false;
+  const harness = await createHarness(state, ["run-2"], {
+    workers: {
+      waitForTerminal: async (runDir, timeoutMs) => {
+        assert.equal(runDir, record.runDir);
+        assert.equal(timeoutMs, RUN_STOP_TIMEOUT_MS);
+        assert.ok(timeoutMs > 20_000);
+        const workerState = {
+          ...record,
+          state: terminal ? ("stopped" as const) : ("stopping" as const),
+        };
+        harness.workerStates.set(runDir, workerState);
+        return workerState;
+      },
+      request: async (_socket, type) =>
+        type === "worker.status"
+          ? harness.workerStates.get(record.runDir)
+          : { accepted: true },
+    },
+  });
+  await assert.rejects(
+    harness.supervisor.restartInstance({ instanceId: "instance-1" }),
+    (error: unknown) =>
+      error instanceof SupervisorError &&
+      error.code === "STOP_TIMEOUT" &&
+      /still stopping/.test(error.message),
+  );
+  assert.equal(harness.writtenRequests.length, 0);
+  assert.equal(state.instances[0]?.currentRun?.runId, "run-1");
+  assert.equal(state.instances[0]?.currentRun?.state, "stopping");
+  terminal = true;
+  const restarted = await harness.supervisor.restartInstance({
+    instanceId: "instance-1",
+  });
+  assert.equal(restarted.runId, "run-2");
+  assert.equal(harness.writtenRequests.length, 1);
 });
 
 test("a concurrent refresh cannot overwrite a queued profile mutation", async () => {

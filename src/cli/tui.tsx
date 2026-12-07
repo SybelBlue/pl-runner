@@ -100,7 +100,7 @@ export function titlebarSequence(cwd: string, home?: string): string {
   return `\u001B]0;${title}\u0007`;
 }
 
-function App(): React.ReactElement {
+export function App(): React.ReactElement {
   const { exit } = useApp();
   useStdout();
   const logWindowRef = useRef<DOMElement>(null);
@@ -176,10 +176,12 @@ function App(): React.ReactElement {
   }, [selectedId, errorCode, view]);
 
   useEffect(() => {
-    if (view !== "backend" || !showDatabases || !connected || backendBusy)
-      return;
+    if (view !== "backend" || !showDatabases || backendBusy) return;
     let cancelled = false;
+    let inFlight = false;
     const refreshDatabases = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const next = await requestBackend(
           "backend.status",
@@ -188,6 +190,7 @@ function App(): React.ReactElement {
         );
         if (!cancelled) {
           setStatus(next);
+          setConnected(true);
           setBackendError(null);
         }
       } catch (cause) {
@@ -197,6 +200,8 @@ function App(): React.ReactElement {
             cause instanceof Error ? cause.message : String(cause),
           );
         }
+      } finally {
+        inFlight = false;
       }
     };
     void refreshDatabases();
@@ -205,7 +210,7 @@ function App(): React.ReactElement {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [view, showDatabases, connected, backendBusy]);
+  }, [view, showDatabases, backendBusy]);
 
   useEffect(() => {
     if (view !== "config") return;
@@ -682,7 +687,7 @@ function App(): React.ReactElement {
       {confirmDelete && selected ? (
         <Text color="yellow">
           Delete “{selected.name}” and its retained logs? y confirm · n/Esc
-          cancel · isolated databases are kept
+          cancel · persistent databases are kept
         </Text>
       ) : null}
       {!confirmDelete && displayedError ? (

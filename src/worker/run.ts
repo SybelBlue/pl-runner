@@ -106,7 +106,7 @@ export async function launchRun(
   let cleanup: (() => Promise<void>) | undefined;
   let ephemeralDatabase: string | undefined;
   let branchWorktree = false;
-  const databaseEnv = withoutVirtualEnv(runtime?.env);
+  let databaseEnv = withoutVirtualEnv(runtime?.env);
 
   try {
     if (config.isolated_database === "ephemeral" && !runtime) {
@@ -178,7 +178,12 @@ export async function launchRun(
         isolatedDatabase: config.isolated_database,
         env: runtime.env,
       });
-      launchEnv = { ...launchEnv, PL_CONFIG_PATH: effective.path };
+      databaseEnv = { ...databaseEnv, ...effective.postgresqlEnv };
+      launchEnv = {
+        ...launchEnv,
+        ...effective.postgresqlEnv,
+        PL_CONFIG_PATH: effective.path,
+      };
       if (effective.databaseName) {
         try {
           if (config.isolated_database === "ephemeral") {

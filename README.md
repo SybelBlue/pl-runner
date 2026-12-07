@@ -45,6 +45,8 @@ Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~
 
 Ephemeral cleanup requires `dropdb`. Cleanup failures are logged without changing the run's exit result. Killing the worker with SIGKILL or shutting down the host can leave an ephemeral database behind; orphan databases are not collected automatically.
 
+Explicit `postgresqlHost`, `postgresqlPort`, `postgresqlUser`, and `postgresqlPassword` settings from the merged PrairieLearn config are forwarded as `PGHOST`, `PGPORT`, `PGUSER`, and `PGPASSWORD` to both the PostgreSQL tools and the launched process. Unspecified connection settings retain their environment fallbacks; the runner does not infer PrairieLearn version-specific defaults. Stop, restart, and clean-stop waits allow 60 seconds for process shutdown and cleanup. A timeout reports `STOP_TIMEOUT` and leaves the existing run and backend available for retry.
+
 See [docs/architecture.md](docs/architecture.md) for the process, protocol, recovery, and security model.
 
 ## Development

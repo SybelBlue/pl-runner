@@ -206,7 +206,11 @@ export function parseArgs(argv: string[]): Parsed {
       else if (arg === "-p" || arg === "--path")
         parsed.options.path = requireValue(arg, args);
       else if (arg === "--port") parsed.options.port = requirePort(arg, args);
-      else if (arg === "--isolated-database") {
+      else if (arg.startsWith("--isolated-database=")) {
+        parsed.options.isolated_database = requireDatabaseIsolation(
+          arg.slice("--isolated-database=".length),
+        );
+      } else if (arg === "--isolated-database") {
         parsed.options.isolated_database =
           args[0] && !args[0].startsWith("-")
             ? requireDatabaseIsolation(args.shift()!)

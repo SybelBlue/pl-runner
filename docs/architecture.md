@@ -43,6 +43,8 @@ The lifecycle is `stopped → preparing → starting → running → stopping �
 
 An explicit instance stop sends SIGINT to the active process group, SIGTERM after 10 seconds, and SIGKILL after 15 seconds. Closing a TUI or attached CLI only disconnects that client. Stopping or force-killing only the supervisor leaves the worker and PrairieLearn running. The backend manager's clean-stop action stops every active instance, waits for its worker and process group to exit, shuts down the supervisor, and exits the manager so a different runner version can start without inheriting managed processes.
 
+Terminal-state waits allow 60 seconds for shutdown, database removal, and worktree cleanup. Restart RPCs have a longer transport deadline so the supervisor can report a structured `STOP_TIMEOUT` if the old run remains active; restart never reports the old stopping run as a successful replacement. Clean stop leaves the backend running when a run fails to finish in time.
+
 Workers write state atomically and append sequenced lifecycle/stdout/stderr events. A restarted supervisor reconciles every current record from worker state files and control sockets. Missing worker state for a previously active run becomes a typed recovery failure for that profile without affecting others. A host restart never automatically relaunches profiles.
 
 Git workers write a private effective PrairieLearn config into the run directory. It preserves PrairieLearn's normal config-source precedence and overrides `serverPort`. The `isolated_database` setting accepts `off` (default), `persistent`, or `ephemeral`; existing boolean values migrate to `off`/`persistent`, including v3 profile and run snapshots. Persistent isolation creates and reuses a stable profile-specific PostgreSQL database. Ephemeral isolation creates a fresh database named from the run ID, reuses it across upstream reloads within that run, and drops it with `dropdb --if-exists --force` during final cleanup, before worktree removal and terminal state publication. Both naming schemes retain the `prairielearn_` prefix for bulk cleanup compatibility. The worker overlays `postgresqlDatabase` for either isolated mode and persists the linked database name and lifetime for backend recovery. Cleanup is registered only after successful creation; drop failures are logged without masking the original run result or skipping worktree cleanup. Database details are available through `pl backend databases` (including selectors and JSON) and the dashboard backend controls without querying PostgreSQL. Docker workers map the configured host port to container port 3000.
@@ -52,9 +54,12 @@ Git workers write a private effective PrairieLearn config into the run directory
 - Runtime directories are mode `0700`; sockets and state files are mode `0600`.
 - Stale sockets are removed only when they are sockets owned by the current UID.
 - The v3 JSON state store uses atomic rename and leaves v2 JSON and legacy YAML sources untouched after migration.
+- Unknown isolation values in v2/v3 saved state produce a warning and default to `off`, preserving the other profiles and run records.
 - The event log sanitizes ANSI/OSC and other terminal control sequences before persistence.
 - Logs retain each profile's active run and five completed runs, bounded to 10 MiB per run. Profile deletion removes those run directories but does not delete persistent databases.
 - There is no network listener, remote client, cross-user access, elevation, or arbitrary shell-command endpoint.
+
+The runner forwards only explicit PostgreSQL connection fields from the merged config using standard `PG*` environment variables, including for cleanup. It retains inherited values for omitted settings and does not load PrairieLearn implementation modules or infer runtime-version defaults. The backend database panel continues polling after transient failures and restores its connected state when a request succeeds.
 
 ## Deliberate exclusions
 

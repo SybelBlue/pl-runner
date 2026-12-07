@@ -232,6 +232,7 @@ export type ProtocolErrorCode =
   | "WORKER_RECOVERY_FAILED"
   | "PROTOCOL_MISMATCH"
   | "NOT_RUNNING"
+  | "STOP_TIMEOUT"
   | "NOT_FOUND"
   | "INTERNAL_ERROR";
 
