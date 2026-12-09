@@ -12,9 +12,14 @@ import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
 type ConfigField = {
   label: string;
   key: string;
-  kind: "text" | "directory" | "boolean" | "choice" | "readonly";
-  choices?: string[];
-};
+} & (
+  | { kind: "text" | "directory" | "boolean" }
+  | {
+      kind: "choice" | "radio";
+      choices: string[];
+      choiceLabels?: Record<string, string>;
+    }
+);
 
 export type EditingField = {
   key: string;
@@ -25,13 +30,15 @@ export type EditingField = {
 type BranchSuggestion = {
   label: string;
   value: string;
-  hint: "current" | "local" | "origin" | "custom";
+  hint?: "local" | "origin";
 };
 
 export type ProfileDraft = {
   name: string;
   config: LaunchConfig;
 };
+
+const CHECK_MARK = "✓";
 
 export function defaultGitConfig(port = 3000): LaunchConfig {
   return {
@@ -62,19 +69,22 @@ export function RunConfigBar({
 }): React.ReactElement {
   const items: string[] = [];
   if (config.mode === "git") {
-    if (config.force_rebuild) items.push("✓ make deps");
+    if (config.force_rebuild) items.push(`${CHECK_MARK} make deps`);
   } else {
     items.push("docker");
     if (config.image !== DEFAULT_DOCKER_IMAGE_TAG) items.push(config.image);
   }
-  if (config.local_only) items.push("✓ local only");
+  if (config.local_only) items.push(`${CHECK_MARK} local only`);
 
   return (
     <Box height={1} flexShrink={0} overflow="hidden">
       {config.mode === "git" ? (
         <Box flexShrink={0}>
           <Text color="yellow">
-            db {databaseIsolationLabel(config.isolated_database)}
+            db{" "}
+            {config.isolated_database === "off"
+              ? "shared"
+              : config.isolated_database}
           </Text>
         </Box>
       ) : null}
@@ -122,40 +132,54 @@ export function ConfigView({
 }): React.ReactElement {
   const field = fields[fieldIndex];
   const editingDirectory = editing && field?.kind === "directory";
-  const suggestions =
+  const suggestions: Array<BranchSuggestion | DirectorySuggestion> =
     editing?.key === "branch"
       ? branchSuggestions(hostInfo, editing.value)
       : editingDirectory
         ? directorySuggestions
         : [];
-  const suggestionIndex = suggestions.findIndex(
+  const suggestionRows = Math.max(1, rows - 3);
+  const pinned =
+    editing?.key === "branch" && suggestionRows > 1
+      ? suggestions.slice(0, 1)
+      : [];
+  const scrollable = suggestions.slice(pinned.length);
+  const suggestionIndex = scrollable.findIndex(
     ({ value }) => value === editing?.suggestionValue,
   );
-  const suggestionRows = Math.max(1, rows - 3);
+  const scrollableRows = suggestionRows - pinned.length;
   const suggestionStart = windowStart(
-    suggestions.length,
+    scrollable.length,
     suggestionIndex,
-    suggestionRows,
+    scrollableRows,
   );
   const details: React.ReactNode[] = [];
 
   if (editing) {
     if (suggestions.length) {
       details.push(
-        ...suggestions
-          .slice(suggestionStart, suggestionStart + suggestionRows)
-          .map((suggestion, index) => (
+        ...[
+          ...pinned,
+          ...scrollable.slice(
+            suggestionStart,
+            suggestionStart + scrollableRows,
+          ),
+        ].map((suggestion) => {
+          const selected = suggestion.value === editing.suggestionValue;
+          return (
             <Text
-              key={`${suggestion.hint}:${suggestion.value}`}
+              key={suggestion.value}
               wrap="truncate-end"
-              color={
-                index + suggestionStart === suggestionIndex ? "cyan" : undefined
-              }
+              color={selected ? "cyan" : undefined}
             >
-              {index + suggestionStart === suggestionIndex ? "  › " : "    "}
-              {suggestion.label} <Text dimColor>· {suggestion.hint}</Text>
+              {selected ? "  › " : "    "}
+              {suggestion.label}
+              {suggestion.hint ? (
+                <Text dimColor> · {suggestion.hint}</Text>
+              ) : null}
             </Text>
-          )),
+          );
+        }),
       );
     } else if (editingDirectory) {
       const result = directorySuggestionsLoading
@@ -174,11 +198,13 @@ export function ConfigView({
       );
     }
     const hint =
-      editingDirectory || editing.key === "branch"
-        ? "↑/↓ choose · Tab complete · Enter save"
-        : field && fieldChoices(field)
-          ? "↑/↓ choose · Enter save · Esc cancel"
-          : "Enter save · Esc cancel";
+      editing.key === "branch"
+        ? "Type ref · ↑/↓ choose · Tab · Enter save"
+        : editingDirectory
+          ? "↑/↓ choose · Tab complete · Enter save"
+          : field && fieldChoices(field)
+            ? "↑/↓ choose · Enter save · Esc cancel"
+            : "Enter save · Esc cancel";
     details.push(
       <Text key="edit" wrap="truncate-end" dimColor>
         {hint}
@@ -198,24 +224,36 @@ export function ConfigView({
   const fieldRows = Math.max(0, rows - 1 - detailRows);
   const start = windowStart(fields.length, fieldIndex, fieldRows);
   const profile = { name: name ?? "", config: draft };
+  const action =
+    field?.kind === "radio" && field.choices.length > 2
+      ? "Space cycle"
+      : field?.kind === "radio" || field?.kind === "boolean"
+        ? "Space toggle"
+        : "Enter edit";
   return (
     <Box flexDirection="column" flexShrink={0}>
       <Text wrap="truncate-end">
         <Text bold color="cyan">
           Configuration
         </Text>
-        <Text dimColor> · {saving ? "Saving…" : "Enter edit"}</Text>
+        {saving || !editing ? (
+          <Text dimColor> · {saving ? "Saving…" : action}</Text>
+        ) : null}
       </Text>
       {fields.slice(start, start + fieldRows).map((entry) => {
         const highlighted = entry === field;
-        const color =
-          entry.key === "isolated_database"
-            ? "yellow"
-            : highlighted
-              ? "cyan"
-              : undefined;
+        const color = highlighted ? "cyan" : undefined;
         const open = editing?.key === entry.key;
-        const value = displayProfileFieldValue(profile, entry.key);
+        let value = open
+          ? editing.value
+          : displayProfileFieldValue(profile, entry.key);
+        if (entry.kind === "boolean")
+          value = value === "true" ? CHECK_MARK : "✗";
+        else if (open && entry.kind !== "radio") value += "█";
+        else if (entry.key === "branch")
+          value = value
+            ? `${value} · worktree`
+            : currentCheckoutLabel(hostInfo);
         return (
           <Box key={entry.key} height={1}>
             <Box flexShrink={0}>
@@ -227,10 +265,35 @@ export function ConfigView({
             </Box>
             <Box flexGrow={1} minWidth={0} overflow="hidden">
               <Text
-                color={color}
+                color={entry.kind === "radio" ? undefined : color}
                 wrap={open ? "truncate-start" : "truncate-end"}
               >
-                {open ? `${editing.value}█` : value}
+                {entry.kind === "radio"
+                  ? entry.choices.map((choice, index) => {
+                      const selected = choice === value;
+                      const label =
+                        entry.choiceLabels?.[choice] ??
+                        choice.charAt(0).toUpperCase() + choice.slice(1);
+                      return (
+                        <React.Fragment key={choice}>
+                          {index > 0 ? "  " : ""}
+                          <Text
+                            color={
+                              selected
+                                ? entry.key === "isolated_database"
+                                  ? "yellow"
+                                  : "cyan"
+                                : undefined
+                            }
+                            dimColor={!selected}
+                          >
+                            {selected ? "● " : "○ "}
+                            {label}
+                          </Text>
+                        </React.Fragment>
+                      );
+                    })
+                  : value}
               </Text>
             </Box>
           </Box>
@@ -248,12 +311,9 @@ function configDetails(
 ): string[] {
   switch (field?.key) {
     case "branch":
-      return host
-        ? [
-            `Current branch: ${String(host.currentBranch ?? "unknown")}`,
-            `Available branches: ${formatBranches(host)}`,
-          ]
-        : [];
+      return config.mode === "git" && config.branch
+        ? ["Runs this ref in a separate Git worktree."]
+        : ["Uses the repository’s existing checkout at launch."];
     case "force_rebuild":
       return host
         ? [`Dependencies: ${formatDependencies(host.dependencies)}`]
@@ -292,13 +352,14 @@ export function configFields(config: LaunchConfig): ConfigField[] {
   if (config.mode === "git") {
     return [
       { label: "PrairieLearn path", key: "path", kind: "directory" },
-      { label: "Branch/ref (blank=current)", key: "branch", kind: "text" },
+      { label: "Checkout", key: "branch", kind: "text" },
       { label: "Host port", key: "port", kind: "text" },
       {
-        label: "Isolated database",
+        label: "DB",
         key: "isolated_database",
-        kind: "choice",
+        kind: "radio",
         choices: [...DATABASE_ISOLATION_MODES],
+        choiceLabels: { main: "Shared" },
       },
       {
         label: "Always run make deps",
@@ -326,7 +387,7 @@ export function configFields(config: LaunchConfig): ConfigField[] {
 export function profileFields(config: LaunchConfig): ConfigField[] {
   return [
     { label: "Profile name", key: "name", kind: "text" },
-    { label: "Mode", key: "mode", kind: "readonly" },
+    { label: "Mode", key: "mode", kind: "radio", choices: ["git", "docker"] },
     ...configFields(config),
   ];
 }
@@ -361,7 +422,8 @@ function displayFieldValue(config: LaunchConfig, key: string): string {
 }
 
 export function fieldChoices(field: ConfigField): string[] | undefined {
-  return field.kind === "boolean" ? ["false", "true"] : field.choices;
+  if (field.kind === "boolean") return ["false", "true"];
+  return "choices" in field ? field.choices : undefined;
 }
 
 export function updateProfileField(
@@ -370,7 +432,7 @@ export function updateProfileField(
   value: string,
 ): ProfileDraft {
   const { config } = draft;
-  if (field.kind === "readonly") return draft;
+  if (field.key === "mode") return draft;
   if (field.key === "name") return { ...draft, name: value.trim() };
   if (config.mode === "git") {
     if (field.key === "isolated_database") {
@@ -380,7 +442,7 @@ export function updateProfileField(
         : draft;
     }
     if (field.key === "branch") {
-      const branch = value.trim().replace(/^origin\//u, "");
+      const branch = normalizeCheckoutRef(value);
       return { ...draft, config: { ...config, branch: branch || null } };
     }
     if (field.key === "watch_upstream")
@@ -398,60 +460,48 @@ export function updateProfileField(
   return { ...draft, config: { ...config, [field.key]: fieldValue } };
 }
 
-function formatBranches(info: Record<string, unknown>): string {
-  const local = Array.isArray(info.localBranches) ? info.localBranches : [];
-  const remote = Array.isArray(info.remoteBranches) ? info.remoteBranches : [];
-  const branches = [...new Set([...local, ...remote].map(String))].slice(0, 8);
-  return branches.length > 0 ? branches.join(", ") : "none detected";
+function currentCheckoutLabel(info: Record<string, unknown> | null): string {
+  if (typeof info?.currentBranch === "string")
+    return `Current checkout (${info.currentBranch})`;
+  if (info?.validProjectPath && info.currentBranch === null)
+    return "Current checkout (detached HEAD)";
+  return "Current checkout";
+}
+
+export function normalizeCheckoutRef(value: string): string {
+  return value.trim().replace(/^origin\//u, "");
 }
 
 export function branchSuggestions(
   info: Record<string, unknown> | null,
   query: string,
 ): BranchSuggestion[] {
-  const current =
-    typeof info?.currentBranch === "string" ? info.currentBranch : null;
   const local = stringList(info?.localBranches);
   const remote = stringList(info?.remoteBranches);
-  const branchNames = [...new Set([...local, ...remote])].filter(
-    (branch) => branch !== current,
+  const branchNames = [...new Set([...local, ...remote])];
+  const normalizedQuery = normalizeCheckoutRef(query);
+  const needle = normalizedQuery.toLocaleLowerCase();
+  const custom = Boolean(
+    normalizedQuery && !branchNames.includes(normalizedQuery),
   );
-  const candidates: Array<BranchSuggestion & { searchable: string }> = [
-    {
-      label: current ? `Current branch (${current})` : "Current branch",
-      value: "",
-      hint: "current",
-      searchable: `current branch ${current ?? ""}`,
-    },
-    ...branchNames.map((branch): BranchSuggestion & { searchable: string } => ({
+  const matching = branchNames
+    .filter((branch) => branch.toLocaleLowerCase().includes(needle))
+    .slice(0, custom ? 6 : 7)
+    .map((branch): BranchSuggestion => ({
       label: branch,
       value: branch,
       hint: local.includes(branch) ? "local" : "origin",
-      searchable: branch,
-    })),
+    }));
+  const suggestions = [
+    { label: currentCheckoutLabel(info), value: "" },
+    ...matching,
   ];
-  const normalizedQuery = query.trim().replace(/^origin\//, "");
-  const needle = normalizedQuery.toLocaleLowerCase();
-  const matching = candidates.filter(
-    (candidate) =>
-      !needle || candidate.searchable.toLocaleLowerCase().includes(needle),
-  );
-  const custom: BranchSuggestion[] =
-    normalizedQuery && !branchNames.includes(normalizedQuery)
-      ? [
-          {
-            label: `Use “${normalizedQuery}” as branch/ref`,
-            value: normalizedQuery,
-            hint: "custom",
-          },
-        ]
-      : [];
-  const visibleMatching = matching.slice(0, custom.length > 0 ? 7 : 8);
-  return [...visibleMatching, ...custom].map(({ label, value, hint }) => ({
-    label,
-    value,
-    hint,
-  }));
+  if (custom)
+    suggestions.push({
+      label: `Use “${normalizedQuery}” as ref`,
+      value: normalizedQuery,
+    });
+  return suggestions;
 }
 
 function stringList(value: unknown): string[] {

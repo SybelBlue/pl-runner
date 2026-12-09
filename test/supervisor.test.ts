@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { saveSupervisorState } from "../src/backend/store.ts";
 import {
   Supervisor,
   SupervisorError,
@@ -24,6 +28,57 @@ const dockerConfig = (port: number): LaunchConfig => ({
   tmp_dir: "/tmp",
   local_only: true,
   quiet: true,
+});
+
+test("commits mode changes together with the previous settings", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-mode-test-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const env = {
+    ...process.env,
+    PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+    PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+    PRAIRIELEARN_PREVIOUS_CONFIG_FILE: path.join(directory, "missing.yaml"),
+  };
+  let rejectSave = false;
+  const supervisor = await Supervisor.create(env, {
+    persistence: {
+      save: (state) =>
+        rejectSave
+          ? Promise.reject(new Error("save failed"))
+          : saveSupervisorState(state, env),
+    },
+  });
+  const docker = dockerConfig(3001);
+  const profile = await supervisor.createInstance({
+    name: "example",
+    config: docker,
+  });
+  const git: LaunchConfig = {
+    mode: "git",
+    path: "/PrairieLearn",
+    branch: "topic",
+    port: docker.port,
+    isolated_database: "persistent",
+    force_rebuild: true,
+    local_only: false,
+    no_watch_upstream: true,
+    quiet: docker.quiet,
+  };
+  const update = { instanceId: profile.id, name: profile.name, config: git };
+  rejectSave = true;
+  await assert.rejects(supervisor.updateInstance(update), /save failed/);
+  assert.deepEqual(await supervisor.getInstance(update), profile);
+
+  rejectSave = false;
+  const switched = await supervisor.updateInstance(update);
+  assert.deepEqual(switched.config, git);
+  assert.deepEqual(switched.alternateConfig, docker);
+
+  const reopened = await Supervisor.create(env);
+  assert.deepEqual(await reopened.getInstance(update), switched);
+  const restored = await reopened.updateInstance({ ...update, config: docker });
+  assert.deepEqual(restored.config, docker);
+  assert.deepEqual(restored.alternateConfig, git);
 });
 
 type Harness = {

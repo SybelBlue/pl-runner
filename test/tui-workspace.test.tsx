@@ -137,6 +137,8 @@ test(
               ({ id }) => id === payload.instanceId,
             )!;
             instance.name = payload.name;
+            if (instance.config.mode !== payload.config.mode)
+              instance.alternateConfig = instance.config;
             instance.config = payload.config;
             reply(instance);
           };
@@ -288,12 +290,14 @@ test(
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
         frame(),
-        /db main · git run-ref[^\n]*\nLive logs · Following/,
+        /db shared · git run-ref[^\n]*\nLive logs · Following/,
       );
       assert.doesNotMatch(frame(), /\/run-snapshot|Configuration/);
       assert.match(frame(), /Tail of run 1/);
       key("\r");
+      key(" ");
       assert.doesNotMatch(frame(), /█/);
+      assert.equal(saveCount, 1);
       assert.ok(finishSave);
       finishSave();
       finishSave = undefined;
@@ -303,10 +307,27 @@ test(
       assert.equal(status.instances[0]?.config.quiet, true);
 
       key("\u001b[B");
-      await waitFor(/› Mode: git/);
-      key("\r");
-      await waitFor(/Mode is set at creation/);
-      assert.equal(saveCount, 1);
+      await waitFor(/› Mode: ● Git  ○ Docker/);
+      assert.match(frame(), /Space toggle/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === 2 &&
+          /› Mode: ○ Git  ● Docker/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.match(frame(), /Course path:/);
+      assert.equal(status.instances[0]?.config.port, config.port);
+      assert.equal(status.instances[0]?.config.quiet, true);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === 3 &&
+          /› Mode: ● Git  ○ Docker/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.deepEqual(status.instances[0]?.config, config);
+
       key("\u001b[B");
       await waitFor(/› PrairieLearn path/);
       key("\r");
@@ -314,7 +335,7 @@ test(
       key("\t");
       await waitFor(/child · directory/);
       key("\r");
-      await waitFor(() => saveCount === 2 && !/█|Saving…/.test(frame()));
+      await waitFor(() => saveCount === 4 && !/█|Saving…/.test(frame()));
       assert.equal(status.instances[0]?.config.mode, "git");
       assert.equal(
         (status.instances[0]?.config as GitLaunchConfig).path,
@@ -323,20 +344,20 @@ test(
 
       const beforeBranch = saveCount;
       key("\u001b[B");
-      await waitFor(/› Branch\/ref/);
+      await waitFor(/› Checkout: main · worktree/);
       key("\r");
-      await waitFor(/Current branch \(main\) · current/);
+      await waitFor(/Current checkout \(main\)/);
       key("\r");
-      await waitFor(/Branch\/ref \(blank=current\): main$/m);
+      await waitFor(/› Checkout: main · worktree/);
       assert.equal(saveCount, beforeBranch);
       assert.equal(
         (status.instances[0]?.config as GitLaunchConfig).branch,
         "main",
       );
       key("\r");
-      await waitFor(/Current branch \(main\) · current/);
+      await waitFor(/Current checkout \(main\)/);
       key("\u001b[B");
-      await waitFor(/› Current branch \(main\) · current/);
+      await waitFor(/› Current checkout \(main\)/);
       key("\r");
       await waitFor(
         () => saveCount === beforeBranch + 1 && !/█|Saving…/.test(frame()),
@@ -345,7 +366,82 @@ test(
         (status.instances[0]?.config as GitLaunchConfig).branch,
         null,
       );
-      key("\u001b[A".repeat(3));
+      await waitFor(/› Checkout: Current checkout \(main\)/);
+      key("\r");
+      await waitFor(/› Current checkout \(main\)/);
+      key("\u001b[B");
+      await waitFor(/› main · local/);
+      key("\r");
+      await waitFor(
+        () =>
+          saveCount === beforeBranch + 2 &&
+          /› Checkout: main · worktree/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).branch,
+        "main",
+      );
+
+      resize(104, 16);
+      key("\u001b[B".repeat(2));
+      await waitFor(/› DB: ● Shared  ○ Persistent  ○ Ephemeral/);
+      assert.match(frame(), /Space cycle/);
+      const databaseModes = [
+        {
+          label: /› DB: ○ Shared  ● Persistent  ○ Ephemeral/,
+          value: "persistent",
+        },
+        {
+          label: /› DB: ○ Shared  ○ Persistent  ● Ephemeral/,
+          value: "ephemeral",
+        },
+        { label: /› DB: ● Shared  ○ Persistent  ○ Ephemeral/, value: "off" },
+      ];
+      for (const [index, { label, value }] of databaseModes.entries()) {
+        key(" ");
+        await waitFor(
+          () =>
+            saveCount === beforeBranch + 3 + index &&
+            label.test(frame()) &&
+            !/Saving…/.test(frame()),
+        );
+        assert.equal(
+          (status.instances[0]?.config as GitLaunchConfig).isolated_database,
+          value,
+        );
+      }
+      resize(64, 16);
+
+      const beforeFlags = saveCount;
+      key("\u001b[B");
+      await waitFor(/› Always run make deps: ✗/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 1 &&
+          /› Always run make deps: ✓/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).force_rebuild,
+        true,
+      );
+      assert.match(frame(), /Local checkout only: ✓/);
+      key("\u001b[B".repeat(2));
+      await waitFor(/› Watch upstream: ✗/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 2 &&
+          /› Watch upstream: ✓/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).no_watch_upstream,
+        false,
+      );
+      key("\u001b[A".repeat(8));
       await waitFor(/› Profile name: alpha-edited/);
 
       rejectSave = true;

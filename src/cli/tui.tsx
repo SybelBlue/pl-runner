@@ -38,6 +38,7 @@ import {
   defaultGitConfig,
   displayProfileFieldValue,
   fieldChoices,
+  normalizeCheckoutRef,
   normalizeClientConfig,
   profileFields,
   updateProfileField,
@@ -804,11 +805,7 @@ export function App(): React.ReactElement {
       const input = text.replace(/[\u0000-\u001F\u007F]/g, "");
       if (commandInput.current !== null)
         updatePrompt(commandInput.current.text + input);
-      else if (
-        fieldEditor &&
-        field?.kind !== "choice" &&
-        field?.kind !== "boolean"
-      )
+      else if (fieldEditor && field && !fieldChoices(field))
         editValue(fieldEditor.value + input);
     },
     { isActive: prompt !== null || fieldEditor !== null },
@@ -817,6 +814,7 @@ export function App(): React.ReactElement {
   useInput((rawInput, key) => {
     if (editorBusy) return;
     const input = stripMouseReports(rawInput);
+    const space = input === " " && !key.ctrl && !key.meta;
     if (key.ctrl && input === "c") {
       setConfirmation(null);
       quit();
@@ -869,6 +867,14 @@ export function App(): React.ReactElement {
       } else if (key.return) {
         const value = suggestion?.value ?? fieldEditor.value;
         if (
+          field.key === "branch" &&
+          !suggestion &&
+          !normalizeCheckoutRef(value)
+        ) {
+          setNotice("Choose Current checkout or enter a Git ref.");
+          return;
+        }
+        if (
           field.key === "port" &&
           (!/^\d+$/u.test(value) || Number(value) < 1 || Number(value) > 65_535)
         ) {
@@ -890,21 +896,23 @@ export function App(): React.ReactElement {
             updateProfileField(draft, field, value),
           );
       } else if (key.tab && suggestions.length) {
-        const value = (suggestion ?? suggestions[0]!).value;
-        editValue(editingDirectory ? `${value}/` : value);
+        const completion = suggestion ?? suggestions.find(({ value }) => value);
+        if (completion?.value)
+          editValue(
+            editingDirectory ? `${completion.value}/` : completion.value,
+          );
       } else if (
         key.upArrow ||
         key.downArrow ||
         key.leftArrow ||
         key.rightArrow ||
+        (space && (field.kind === "boolean" || field.kind === "radio")) ||
         key.tab
       ) {
         const direction = key.upArrow || key.leftArrow || key.shift ? -1 : 1;
         if (choices) {
           const index = choices.indexOf(fieldEditor.value);
-          editValue(
-            choices[(index + direction + choices.length) % choices.length]!,
-          );
+          editValue(choices[cycleIndex(index, choices.length, direction)]!);
         } else if (suggestions.length) {
           setEditing((current) => {
             if (!current) return current;
@@ -963,24 +971,54 @@ export function App(): React.ReactElement {
           ),
         ),
       );
-    } else if (key.return && field && draft && !active) {
+    } else if ((key.return || space) && field && draft && !active) {
       if (
         pendingSaves.current.has(selected.id) ||
         profileActions.current.has(selected.id)
       )
         return;
-      if (field.kind === "readonly") {
-        setNotice("Mode is set at creation · :new git · :new docker");
-        return;
+      if (field.key === "mode" && space) {
+        const { mode, port, quiet } = draft.config;
+        const otherMode = mode === "git" ? "docker" : "git";
+        const previous =
+          selected.config.mode === otherMode
+            ? selected.config
+            : selected.alternateConfig;
+        const next =
+          previous?.mode === otherMode
+            ? previous
+            : otherMode === "git"
+              ? defaultGitConfig(port)
+              : defaultDockerConfig(port);
+        void saveProfile(selected.id, {
+          ...draft,
+          config: { ...next, port, quiet },
+        });
+      } else if (
+        space &&
+        (field.kind === "boolean" || field.kind === "radio")
+      ) {
+        const choices = fieldChoices(field)!;
+        const value = displayProfileFieldValue(draft, field.key);
+        void saveProfile(
+          selected.id,
+          updateProfileField(
+            draft,
+            field,
+            choices[cycleIndex(choices.indexOf(value), choices.length, 1)]!,
+          ),
+        );
+      } else if (field.key !== "mode" && key.return) {
+        setNotice(null);
+        const value = displayProfileFieldValue(draft, field.key);
+        setEditing({
+          instanceId: selected.id,
+          mode: draft.config.mode,
+          key: field.key,
+          value,
+          suggestionValue: field.key === "branch" && !value ? "" : null,
+        });
       }
-      setNotice(null);
-      setEditing({
-        instanceId: selected.id,
-        mode: draft.config.mode,
-        key: field.key,
-        value: displayProfileFieldValue(draft, field.key),
-        suggestionValue: null,
-      });
     }
   });
 
@@ -1282,7 +1320,9 @@ function CommandHelp(): React.ReactElement {
       <Text>:backend [databases|restart|kill|clean-stop|clear-cache]</Text>
       <Text>:confirm confirms a pending action · Esc cancels</Text>
       <Text dimColor>: shows completions · ↑/↓ select · Enter run</Text>
-      <Text dimColor>←/→ tabs · ↑/↓ fields · Enter edit · Esc cancel edit</Text>
+      <Text dimColor>
+        ←/→ tabs · ↑/↓ fields · Enter edit · Space toggle · Esc cancel
+      </Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
       <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>
     </Box>

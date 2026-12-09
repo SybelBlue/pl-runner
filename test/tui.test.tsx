@@ -101,7 +101,7 @@ test("only enables restart while the instance is running", () => {
   }
 });
 
-test("exposes profile ports and displays the shared Git database as main", () => {
+test("exposes profile ports and displays the database radio choices", () => {
   assert.deepEqual(
     configFields(gitConfig)
       .slice(2, 4)
@@ -116,7 +116,25 @@ test("exposes profile ports and displays the shared Git database as main", () =>
     (field) => field.key === "isolated_database",
   );
   assert.ok(isolation);
+  assert.equal(isolation.kind, "radio");
   assert.deepEqual(isolation.choices, ["main", "persistent", "ephemeral"]);
+  assert.match(
+    renderToString(
+      <ConfigView
+        draft={gitConfig}
+        fields={configFields(gitConfig)}
+        fieldIndex={3}
+        editing={{
+          key: "isolated_database",
+          value: "persistent",
+          suggestionValue: null,
+        }}
+        hostInfo={null}
+      />,
+      { columns: 42 },
+    ),
+    /› DB: ○ Shared  ● Persistent  ○ Ephemeral/,
+  );
   const draft = { name: "example", config: gitConfig };
   assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
   const isolated = updateProfileField(draft, isolation, "ephemeral");
@@ -285,8 +303,7 @@ test("hides configuration diagnostics until their field is highlighted", () => {
   assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
   assert.doesNotMatch(frame, /Network:/);
   assert.doesNotMatch(frame, /Dependencies:/);
-  assert.doesNotMatch(frame, /Current branch:/);
-  assert.doesNotMatch(frame, /Available branches:/);
+  assert.doesNotMatch(frame, /separate Git worktree/);
 });
 
 test("shows only the diagnostic relevant to the highlighted configuration field", () => {
@@ -307,8 +324,7 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
     />,
   );
 
-  assert.match(view.lastFrame() ?? "", /Current branch: main/);
-  assert.match(view.lastFrame() ?? "", /Available branches: main, feature/);
+  assert.match(view.lastFrame() ?? "", /separate Git worktree/);
   assert.doesNotMatch(view.lastFrame() ?? "", /Network:|Dependencies:/);
 
   view.rerender(
@@ -324,10 +340,7 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
     view.lastFrame() ?? "",
     /Dependencies: git:ok docker:ok pnpm:ok uv:ok/,
   );
-  assert.doesNotMatch(
-    view.lastFrame() ?? "",
-    /Network:|Current branch:|Available branches:/,
-  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /Network:|separate Git worktree/);
 
   view.rerender(
     <ConfigView
@@ -341,7 +354,7 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
   assert.match(view.lastFrame() ?? "", /Network: online/);
   assert.doesNotMatch(
     view.lastFrame() ?? "",
-    /Dependencies:|Current branch:|Available branches:/,
+    /Dependencies:|separate Git worktree/,
   );
 });
 
@@ -382,7 +395,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
       <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
       { columns: 80 },
     ),
-    "db main · git main · ✓ local only",
+    "db shared · git main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
@@ -395,7 +408,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
-    "db main · ⊙ git · ✓ local only",
+    "db shared · ⊙ git · ✓ local only",
   );
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),
@@ -421,7 +434,8 @@ test("offers repository branches while editing the branch field", () => {
   const frame = view.lastFrame() ?? "";
   assert.match(frame, /feature\/local · local/);
   assert.match(frame, /feature\/remote · origin/);
-  assert.match(frame, /Use “feat” as branch\/ref · custom/);
+  assert.match(frame, /Current checkout \(main\)/);
+  assert.match(frame, /Use “feat” as ref/);
 });
 
 test("offers directory autocomplete while editing path fields", () => {
@@ -478,23 +492,23 @@ test("filters and classifies branch autocomplete suggestions", () => {
     remoteBranches: ["shared", "release"],
   };
 
+  const current = { label: "Current checkout (main)", value: "" };
   assert.deepEqual(branchSuggestions(hostInfo, "rel"), [
+    current,
     { label: "release", value: "release", hint: "origin" },
-    { label: "Use “rel” as branch/ref", value: "rel", hint: "custom" },
+    { label: "Use “rel” as ref", value: "rel" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "origin/release"), [
+    current,
     { label: "release", value: "release", hint: "origin" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "main"), [
-    { label: "Current branch (main)", value: "", hint: "current" },
-    { label: "Use “main” as branch/ref", value: "main", hint: "custom" },
+    current,
+    { label: "main", value: "main", hint: "local" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "topic/new"), [
-    {
-      label: "Use “topic/new” as branch/ref",
-      value: "topic/new",
-      hint: "custom",
-    },
+    current,
+    { label: "Use “topic/new” as ref", value: "topic/new" },
   ]);
 });
 
