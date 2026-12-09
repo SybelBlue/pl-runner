@@ -88,6 +88,7 @@ type CommandPrompt = { text: string; selectedValue: string | null };
 type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
+const HOST_INSPECTION_INTERVAL = 5_000;
 const EMPTY_EVENTS: RunEvent[] = [];
 
 export async function launchTui(): Promise<void> {
@@ -147,7 +148,11 @@ export function App(): React.ReactElement {
 
   const [fieldIndex, setFieldIndex] = useState(0);
   const [editing, setEditing] = useState<ProfileEditor | null>(null);
-  const [hostInfo, setHostInfo] = useState<HostInspection | null>(null);
+  const [hostInspection, setHostInspection] = useState<{
+    mode: LaunchConfig["mode"];
+    path?: string;
+    info: HostInspection;
+  } | null>(null);
   const [directoryResults, setDirectoryResults] = useState<{
     value: string;
     suggestions: DirectorySuggestion[];
@@ -180,12 +185,23 @@ export function App(): React.ReactElement {
       : (save?.draft ?? selected)
     : null;
   const config = draft?.config;
+  const gitPath = config?.mode === "git" ? config.path : undefined;
+  const hostInfo =
+    hostInspection &&
+    hostInspection.mode === config?.mode &&
+    hostInspection.path === gitPath
+      ? hostInspection.info
+      : null;
+  const internetAvailable = hostInspection?.info.internetAvailable;
+  const localCheckoutLocked =
+    config?.mode === "git" && internetAvailable === false;
   const fields = config && !active ? profileFields(config) : [];
   const field = fields[Math.min(fieldIndex, fields.length - 1)];
   const fieldEditor =
     !active &&
     editing?.instanceId === selected?.id &&
-    editing?.mode === config?.mode
+    editing?.mode === config?.mode &&
+    !(localCheckoutLocked && editing?.key === "local_only")
       ? editing
       : null;
   const editingDirectory = fieldEditor && field?.kind === "directory";
@@ -290,30 +306,46 @@ export function App(): React.ReactElement {
     pollRevision,
   ]);
 
-  const mode = config?.mode;
-  const gitPath = config?.mode === "git" ? config.path : undefined;
+  // Git inspection without a path returns the backend host diagnostics.
+  const inspectionMode =
+    showBackend && !showHelp
+      ? "git"
+      : showingProfiles && !active
+        ? config?.mode
+        : undefined;
+  const inspectionPath = showingProfiles ? gitPath : undefined;
   useEffect(() => {
-    setHostInfo(null);
-    if (!mode || active || !showingProfiles || !connected) return;
+    if (!inspectionMode || !connected || backendBusy) return;
     let cancelled = false;
-    const timer = setTimeout(() => {
-      void requestBackend(
-        "host.inspect",
-        { mode, ...(gitPath ? { path: resolvePath(gitPath) } : {}) },
-        { autoStart: false },
-      )
-        .then((info) => {
-          if (!cancelled) setHostInfo(info);
-        })
-        .catch(() => {
-          if (!cancelled) setHostInfo(null);
-        });
-    }, 250);
+    const inspect = async () => {
+      try {
+        const info = await requestBackend(
+          "host.inspect",
+          {
+            mode: inspectionMode,
+            ...(inspectionPath ? { path: resolvePath(inspectionPath) } : {}),
+          },
+          { autoStart: false },
+        );
+        if (!cancelled && info)
+          setHostInspection({
+            mode: inspectionMode,
+            path: inspectionPath,
+            info,
+          });
+      } catch {
+        // Keep the last observed host status during transient failures.
+      } finally {
+        if (!cancelled && inspectionMode === "git")
+          timer = setTimeout(() => void inspect(), HOST_INSPECTION_INTERVAL);
+      }
+    };
+    let timer = setTimeout(() => void inspect(), 250);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, gitPath, selected?.id, active, showingProfiles, connected]);
+  }, [inspectionMode, inspectionPath, showBackend, connected, backendBusy]);
 
   useEffect(() => {
     if (editing && !fieldEditor) setEditing(null);
@@ -974,7 +1006,8 @@ export function App(): React.ReactElement {
     } else if ((key.return || space) && field && draft && !active) {
       if (
         pendingSaves.current.has(selected.id) ||
-        profileActions.current.has(selected.id)
+        profileActions.current.has(selected.id) ||
+        (localCheckoutLocked && field.key === "local_only")
       )
         return;
       if (field.key === "mode" && space) {
@@ -1050,6 +1083,7 @@ export function App(): React.ReactElement {
           <BackendView
             connected={connected}
             status={status}
+            dependencies={hostInspection?.info.dependencies}
             busy={backendBusy}
             canClearCache={connected && selected?.config.mode === "git"}
             showDatabases={showDatabases}
@@ -1092,6 +1126,7 @@ export function App(): React.ReactElement {
                   fieldIndex={Math.min(fieldIndex, fields.length - 1)}
                   editing={fieldEditor}
                   hostInfo={hostInfo}
+                  internetAvailable={internetAvailable}
                   directorySuggestions={directoryMatches?.suggestions}
                   directorySuggestionsLoading={Boolean(
                     editingDirectory && !directoryMatches,
@@ -1336,6 +1371,7 @@ export function canRestart(state: LifecycleState | undefined): boolean {
 export function BackendView({
   connected,
   status,
+  dependencies,
   busy = false,
   canClearCache = false,
   showDatabases = false,
@@ -1345,6 +1381,7 @@ export function BackendView({
 }: {
   connected: boolean;
   status: SupervisorStatus | null;
+  dependencies?: HostInspection["dependencies"];
   busy?: boolean;
   canClearCache?: boolean;
   showDatabases?: boolean;
@@ -1363,6 +1400,16 @@ export function BackendView({
           ? ` · pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`
           : ""}
       </Text>
+      {connected && dependencies ? (
+        <Text wrap="truncate-end">
+          Dependencies ·{" "}
+          {Object.entries(dependencies)
+            .map(
+              ([command, available]) => `${command} ${available ? "✓" : "✗"}`,
+            )
+            .join(" · ")}
+        </Text>
+      ) : null}
       <Text dimColor>
         :backend databases · :backend restart · :backend kill
       </Text>
@@ -1371,10 +1418,7 @@ export function BackendView({
         {canClearCache ? " · :backend clear-cache" : ""}
       </Text>
       <Text dimColor>
-        Kill leaves managed workers and PrairieLearn processes running.
-      </Text>
-      <Text dimColor>
-        Clean stop stops all managed processes and the backend, then exits.
+        Kill preserves runs · Clean stop stops runs and exits
       </Text>
       {showDatabases ? (
         <Box flexDirection="column" marginTop={1}>

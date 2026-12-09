@@ -88,6 +88,8 @@ test(
     let finishSave: (() => void) | undefined;
     let saveCount = 0;
     let rejectSave = false;
+    let internetAvailable = true;
+    let backendInspections = 0;
     const mutations: string[] = [];
     const starts: unknown[] = [];
     const server = net.createServer((socket) => {
@@ -100,7 +102,12 @@ test(
         const request = JSON.parse(buffer.slice(0, newline)) as {
           id: string;
           type: string;
-          payload: { instanceId: string; name: string; config: LaunchConfig };
+          payload: {
+            instanceId: string;
+            name: string;
+            config: LaunchConfig;
+            path?: string;
+          };
         };
         const reply = (result: unknown) =>
           socket.end(
@@ -115,9 +122,15 @@ test(
         if (type === "hello") reply(status.backend);
         else if (type === "status.get" || type === "backend.status")
           reply(status);
-        else if (type === "host.inspect")
-          reply({ currentBranch: "main", localBranches: ["main", "feature"] });
-        else if (type === "logs.tail")
+        else if (type === "host.inspect") {
+          if (!payload.path) backendInspections += 1;
+          reply({
+            dependencies: { git: true, docker: false, pnpm: true, uv: true },
+            internetAvailable,
+            currentBranch: "main",
+            localBranches: ["main", "feature"],
+          });
+        } else if (type === "logs.tail")
           reply(
             Array.from({ length: 40 }, (_, index) => ({
               seq: index + 1,
@@ -183,8 +196,11 @@ test(
 
     let view: ReturnType<typeof render> | undefined;
     const frame = () => view?.lastFrame() ?? "";
-    const waitFor = async (condition: RegExp | (() => boolean)) => {
-      const deadline = Date.now() + 3_000;
+    const waitFor = async (
+      condition: RegExp | (() => boolean),
+      timeout = 3_000,
+    ) => {
+      const deadline = Date.now() + timeout;
       const ready =
         typeof condition === "function"
           ? condition
@@ -441,7 +457,41 @@ test(
         (status.instances[0]?.config as GitLaunchConfig).no_watch_upstream,
         false,
       );
-      key("\u001b[A".repeat(8));
+      key("\u001b[A");
+      await waitFor(/› Local checkout only: ✓/);
+      key("\r");
+      await waitFor(/↑\/↓ choose · Enter save/);
+      internetAvailable = false;
+      await waitFor(/Offline · Git skips network updates/, 7_000);
+      assert.match(frame(), /› Local checkout only: ✗/);
+      assert.doesNotMatch(frame(), /↑\/↓ choose · Enter save/);
+
+      key(" ");
+      key("\r");
+      key("\u001b[A".repeat(7));
+      await waitFor(/› Profile name: alpha-edited/);
+      assert.match(frame(), /Offline · Git skips network updates/);
+      assert.doesNotMatch(frame(), /Dependencies/);
+      assert.equal(saveCount, beforeFlags + 2);
+      assert.equal(status.instances[0]?.config.local_only, true);
+
+      internetAvailable = true;
+      const previousBackendInspections = backendInspections;
+      command("backend");
+      await waitFor(
+        () =>
+          backendInspections > previousBackendInspections &&
+          /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
+      );
+      command("tab alpha-edited");
+      await waitFor(
+        () =>
+          /› Profile name: alpha-edited/.test(frame()) &&
+          !/Offline/.test(frame()),
+      );
+      key("\u001b[B".repeat(7));
+      await waitFor(/› Local checkout only: ✓/);
+      key("\u001b[A".repeat(7));
       await waitFor(/› Profile name: alpha-edited/);
 
       rejectSave = true;

@@ -5,6 +5,7 @@ import {
   databaseIsolationLabel,
   parseDatabaseIsolation,
 } from "../core/database.js";
+import type { HostInspection } from "../core/protocol.js";
 import { resolvePath, type DirectorySuggestion } from "../system/path.js";
 import type { LaunchConfig } from "../core/types.js";
 import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
@@ -112,6 +113,7 @@ export function ConfigView({
   fieldIndex,
   editing,
   hostInfo,
+  internetAvailable = hostInfo?.internetAvailable,
   directorySuggestions = [],
   directorySuggestionsLoading,
   directorySuggestionsError,
@@ -123,7 +125,8 @@ export function ConfigView({
   fields: ConfigField[];
   fieldIndex: number;
   editing: EditingField | null;
-  hostInfo: Record<string, unknown> | null;
+  hostInfo: Partial<HostInspection> | null;
+  internetAvailable?: boolean;
   directorySuggestions?: DirectorySuggestion[];
   directorySuggestionsLoading?: boolean;
   directorySuggestionsError?: string | null;
@@ -131,6 +134,9 @@ export function ConfigView({
   rows?: number;
 }): React.ReactElement {
   const field = fields[fieldIndex];
+  const localCheckoutLocked =
+    draft.mode === "git" && internetAvailable === false;
+  const contentRows = Math.max(0, rows - Number(localCheckoutLocked));
   const editingDirectory = editing && field?.kind === "directory";
   const suggestions: Array<BranchSuggestion | DirectorySuggestion> =
     editing?.key === "branch"
@@ -138,7 +144,7 @@ export function ConfigView({
       : editingDirectory
         ? directorySuggestions
         : [];
-  const suggestionRows = Math.max(1, rows - 3);
+  const suggestionRows = Math.max(1, contentRows - 3);
   const pinned =
     editing?.key === "branch" && suggestionRows > 1
       ? suggestions.slice(0, 1)
@@ -211,44 +217,54 @@ export function ConfigView({
       </Text>,
     );
   } else {
-    details.push(
-      ...configDetails(draft, field, hostInfo).map((detail) => (
-        <Text key={detail} wrap="truncate-end" dimColor>
+    const detail = configDetail(draft, field, hostInfo);
+    if (detail)
+      details.push(
+        <Text key="detail" wrap="truncate-end" dimColor>
           {detail}
-        </Text>
-      )),
-    );
+        </Text>,
+      );
   }
 
-  const detailRows = Math.min(details.length, Math.max(0, rows - 2));
-  const fieldRows = Math.max(0, rows - 1 - detailRows);
+  const detailRows = Math.min(details.length, Math.max(0, contentRows - 2));
+  const fieldRows = Math.max(0, contentRows - 1 - detailRows);
   const start = windowStart(fields.length, fieldIndex, fieldRows);
   const profile = { name: name ?? "", config: draft };
   const action =
-    field?.kind === "radio" && field.choices.length > 2
-      ? "Space cycle"
-      : field?.kind === "radio" || field?.kind === "boolean"
-        ? "Space toggle"
-        : "Enter edit";
+    localCheckoutLocked && field?.key === "local_only"
+      ? null
+      : field?.kind === "radio" && field.choices.length > 2
+        ? "Space cycle"
+        : field?.kind === "radio" || field?.kind === "boolean"
+          ? "Space toggle"
+          : "Enter edit";
   return (
     <Box flexDirection="column" flexShrink={0}>
-      <Text wrap="truncate-end">
-        <Text bold color="cyan">
-          Configuration
+      {contentRows > 0 ? (
+        <Text wrap="truncate-end">
+          <Text bold color="cyan">
+            Configuration
+          </Text>
+          {saving || (!editing && action) ? (
+            <Text dimColor> · {saving ? "Saving…" : action}</Text>
+          ) : null}
         </Text>
-        {saving || !editing ? (
-          <Text dimColor> · {saving ? "Saving…" : action}</Text>
-        ) : null}
-      </Text>
+      ) : null}
+      {localCheckoutLocked ? (
+        <Text color="gray" wrap="truncate-end">
+          Offline · Git skips network updates
+        </Text>
+      ) : null}
       {fields.slice(start, start + fieldRows).map((entry) => {
         const highlighted = entry === field;
-        const color = highlighted ? "cyan" : undefined;
+        const locked = localCheckoutLocked && entry.key === "local_only";
+        const color = locked ? "gray" : highlighted ? "cyan" : undefined;
         const open = editing?.key === entry.key;
         let value = open
           ? editing.value
           : displayProfileFieldValue(profile, entry.key);
         if (entry.kind === "boolean")
-          value = value === "true" ? CHECK_MARK : "✗";
+          value = !locked && value === "true" ? CHECK_MARK : "✗";
         else if (open && entry.kind !== "radio") value += "█";
         else if (entry.key === "branch")
           value = value
@@ -304,47 +320,29 @@ export function ConfigView({
   );
 }
 
-function configDetails(
+function configDetail(
   config: LaunchConfig,
   field: ConfigField | undefined,
-  host: Record<string, unknown> | null,
-): string[] {
+  host: Partial<HostInspection> | null,
+): string | undefined {
   switch (field?.key) {
-    case "branch":
-      return config.mode === "git" && config.branch
-        ? ["Runs this ref in a separate Git worktree."]
-        : ["Uses the repository’s existing checkout at launch."];
-    case "force_rebuild":
-      return host
-        ? [`Dependencies: ${formatDependencies(host.dependencies)}`]
-        : [];
-    case "local_only":
-      return host
-        ? [`Network: ${host.internetAvailable ? "online" : "offline"}`]
-        : [];
-    case "image":
-      return host ? [`Images: ${formatDockerImages(host.dockerImages)}`] : [];
+    case "image": {
+      if (config.mode !== "docker") return;
+      const image = host?.dockerImages?.find(({ tag }) => tag === config.image);
+      if (image?.updatedAt)
+        return `Image updated ${image.updatedAt.slice(0, 10)}`;
+      return;
+    }
     case "isolated_database":
-      if (config.mode !== "git") return [];
+      if (config.mode !== "git") return;
       switch (config.isolated_database) {
         case "ephemeral":
-          return [
-            "Fresh PostgreSQL database per run, dropped on cleanup.",
-            "Redis remains shared.",
-          ];
+          return "PostgreSQL database dropped after run.";
         case "persistent":
-          return [
-            "Reuses a profile-specific PostgreSQL database.",
-            "Redis remains shared.",
-          ];
+          return "Reuses this profile’s PostgreSQL database.";
         case "off":
-          return [
-            "Uses the shared PostgreSQL database.",
-            "Redis remains shared.",
-          ];
+          return "Uses the shared PostgreSQL database.";
       }
-    default:
-      return [];
   }
 }
 
@@ -460,7 +458,7 @@ export function updateProfileField(
   return { ...draft, config: { ...config, [field.key]: fieldValue } };
 }
 
-function currentCheckoutLabel(info: Record<string, unknown> | null): string {
+function currentCheckoutLabel(info: Partial<HostInspection> | null): string {
   if (typeof info?.currentBranch === "string")
     return `Current checkout (${info.currentBranch})`;
   if (info?.validProjectPath && info.currentBranch === null)
@@ -473,7 +471,7 @@ export function normalizeCheckoutRef(value: string): string {
 }
 
 export function branchSuggestions(
-  info: Record<string, unknown> | null,
+  info: Partial<HostInspection> | null,
   query: string,
 ): BranchSuggestion[] {
   const local = stringList(info?.localBranches);
@@ -508,29 +506,6 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function formatDependencies(value: unknown): string {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return "unknown";
-  return Object.entries(value as Record<string, unknown>)
-    .map(([command, available]) => `${command}:${available ? "ok" : "missing"}`)
-    .join(" ");
-}
-
-function formatDockerImages(value: unknown): string {
-  if (!Array.isArray(value)) return "unknown";
-  return value
-    .map((item) => {
-      if (!item || typeof item !== "object") return String(item);
-      const info = item as { tag?: unknown; updatedAt?: unknown };
-      const updated =
-        typeof info.updatedAt === "string"
-          ? info.updatedAt.slice(0, 10)
-          : "update unknown";
-      return `${String(info.tag ?? "unknown")} (${updated})`;
-    })
-    .join(", ");
 }
 
 export function normalizeClientConfig(config: LaunchConfig): LaunchConfig {

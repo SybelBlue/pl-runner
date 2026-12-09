@@ -154,6 +154,7 @@ test("shows backend recovery controls in a dedicated view", () => {
         },
         instances: [],
       }}
+      dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
       message="Backend restarted (pid 123)."
     />,
   );
@@ -164,14 +165,8 @@ test("shows backend recovery controls in a dedicated view", () => {
   assert.match(frame, /:backend clean-stop/);
   assert.match(frame, /:backend restart/);
   assert.match(frame, /:backend databases/);
-  assert.match(
-    frame,
-    /leaves managed workers and PrairieLearn processes running/,
-  );
-  assert.match(
-    frame,
-    /stops all managed processes and the backend, then exits/,
-  );
+  assert.match(frame, /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
+  assert.match(frame, /Kill preserves runs · Clean stop stops runs and exits/);
   assert.match(frame, /Backend restarted/);
 });
 
@@ -283,79 +278,45 @@ test("removes the user-home prefix from the titlebar", () => {
   );
 });
 
-test("hides configuration diagnostics until their field is highlighted", () => {
+test("keeps host dependency and network diagnostics out of the config fields", () => {
   const fields = configFields(gitConfig);
   const view = render(
-    <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={0}
-      editing={null}
-      hostInfo={{
-        internetAvailable: true,
-        currentBranch: "main",
-        localBranches: ["main", "feature"],
-      }}
-    />,
-  );
-  const frame = view.lastFrame() ?? "";
-  assert.match(frame, /Configuration · Enter edit/);
-  assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
-  assert.doesNotMatch(frame, /Network:/);
-  assert.doesNotMatch(frame, /Dependencies:/);
-  assert.doesNotMatch(frame, /separate Git worktree/);
-});
-
-test("shows only the diagnostic relevant to the highlighted configuration field", () => {
-  const fields = configFields(gitConfig);
-  const hostInfo = {
-    internetAvailable: true,
-    dependencies: { git: true, docker: true, pnpm: true, uv: true },
-    currentBranch: "main",
-    localBranches: ["main", "feature"],
-  };
-  const view = render(
-    <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={1}
-      editing={null}
-      hostInfo={hostInfo}
-    />,
-  );
-
-  assert.match(view.lastFrame() ?? "", /separate Git worktree/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /Network:|Dependencies:/);
-
-  view.rerender(
     <ConfigView
       draft={gitConfig}
       fields={fields}
       fieldIndex={4}
       editing={null}
-      hostInfo={hostInfo}
+      hostInfo={{
+        internetAvailable: true,
+        dependencies: { git: true, docker: true, pnpm: true, uv: true },
+      }}
     />,
   );
-  assert.match(
-    view.lastFrame() ?? "",
-    /Dependencies: git:ok docker:ok pnpm:ok uv:ok/,
-  );
-  assert.doesNotMatch(view.lastFrame() ?? "", /Network:|separate Git worktree/);
+  const frame = view.lastFrame() ?? "";
+  assert.match(frame, /Configuration · Space toggle/);
+  assert.match(frame, /› Always run make deps: ✗/);
+  assert.doesNotMatch(frame, /Network|Dependencies|Offline/);
+});
 
-  view.rerender(
-    <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={5}
-      editing={null}
-      hostInfo={hostInfo}
-    />,
-  );
-  assert.match(view.lastFrame() ?? "", /Network: online/);
-  assert.doesNotMatch(
-    view.lastFrame() ?? "",
-    /Dependencies:|separate Git worktree/,
-  );
+test("keeps the offline note visible as the config fields scroll", () => {
+  const fields = configFields(gitConfig);
+  const props = {
+    draft: gitConfig,
+    fields,
+    editing: null,
+    hostInfo: { internetAvailable: false },
+    rows: 3,
+  };
+  const view = render(<ConfigView {...props} fieldIndex={0} />);
+
+  assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
+  assert.match(view.lastFrame() ?? "", /› PrairieLearn path/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /Local checkout only/);
+
+  view.rerender(<ConfigView {...props} fieldIndex={5} />);
+  assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
+  assert.match(view.lastFrame() ?? "", /› Local checkout only: ✗/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /Space toggle/);
 });
 
 test("shows Docker image details only while the image field is highlighted", () => {
@@ -363,7 +324,8 @@ test("shows Docker image details only while the image field is highlighted", () 
   const hostInfo = {
     internetAvailable: true,
     dockerImages: [
-      { tag: "us-prod-live", updatedAt: "2026-10-26T12:00:00.000Z" },
+      { tag: "us-prod-live" as const, updatedAt: "2026-10-26T12:00:00.000Z" },
+      { tag: "latest" as const, updatedAt: "2026-10-23T12:00:00.000Z" },
     ],
   };
   const view = render(
@@ -375,7 +337,7 @@ test("shows Docker image details only while the image field is highlighted", () 
       hostInfo={hostInfo}
     />,
   );
-  assert.doesNotMatch(view.lastFrame() ?? "", /Images:/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /Image updated/);
 
   view.rerender(
     <ConfigView
@@ -386,7 +348,8 @@ test("shows Docker image details only while the image field is highlighted", () 
       hostInfo={hostInfo}
     />,
   );
-  assert.match(view.lastFrame() ?? "", /Images: us-prod-live \(2026-10-26\)/);
+  assert.match(view.lastFrame() ?? "", /Image updated 2026-10-26/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-23/);
 });
 
 test("summarizes an active run on one line and prioritizes database isolation", () => {
