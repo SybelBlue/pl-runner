@@ -34,7 +34,7 @@ export async function openRunLog(
 
 function runEditor(file: string): Promise<void> {
   const editor =
-    process.env.EDITOR?.trim() || process.env.VISUAL?.trim() || "vi";
+    process.env.VISUAL?.trim() || process.env.EDITOR?.trim() || "vi";
   return new Promise((resolve, reject) => {
     // The local editor setting can include arguments. Pass the generated
     // filename as a shell argument so its contents cannot become shell code.

@@ -23,7 +23,7 @@ import {
   nextAvailablePort,
   nextProfileName,
 } from "../core/instances.js";
-import { mouseEventIsInside, useMouse } from "./mouse.js";
+import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
 import { openRunLog } from "./log-editor.js";
 import {
   CommandCompletions,
@@ -82,6 +82,7 @@ type ProfileEditor = EditingField & {
 };
 
 type CommandPrompt = { text: string; selectedIndex: number };
+type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
 const EMPTY_EVENTS: RunEvent[] = [];
@@ -126,10 +127,7 @@ export function App(): React.ReactElement {
     runId: string;
     events: RunEvent[];
   } | null>(null);
-  const [logPosition, setLogPosition] = useState<{
-    runId: string;
-    endSeq: number;
-  } | null>(null);
+  const [logPosition, setLogPosition] = useState<LogPosition | null>(null);
   const [connected, setConnected] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -179,7 +177,7 @@ export function App(): React.ReactElement {
       : (save?.draft ?? selected)
     : null;
   const config = draft?.config;
-  const fields = config ? profileFields(config) : [];
+  const fields = config ? profileFields(config, active) : [];
   const field = fields[Math.min(fieldIndex, fields.length - 1)];
   const fieldEditor =
     !active &&
@@ -203,7 +201,10 @@ export function App(): React.ReactElement {
     : Math.max(0, Math.min(workspaceRows - 2, Math.ceil(workspaceRows / 2)));
   const logRows = Math.max(1, logWindow.clientHeight);
   const events = tail && tail.runId === run?.runId ? tail.events : EMPTY_EVENTS;
-  const offset = logScrollOffset(events, run?.runId, logPosition);
+  const maxLogOffset = Math.max(0, events.length - logRows);
+  const firstLogPage =
+    logPosition?.runId === run?.runId && logPosition?.anchor === "start";
+  const offset = logScrollOffset(events, run?.runId, logPosition, maxLogOffset);
   const visible = visibleLogEvents(events, offset, logRows);
   const logError = selected ? profileErrors[selected.id] : undefined;
   const runError =
@@ -286,7 +287,7 @@ export function App(): React.ReactElement {
   const gitPath = config?.mode === "git" ? config.path : undefined;
   useEffect(() => {
     setHostInfo(null);
-    if (!mode || !showingProfiles || !connected) return;
+    if (!mode || active || !showingProfiles || !connected) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       void requestBackend(
@@ -305,7 +306,7 @@ export function App(): React.ReactElement {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, gitPath, selected?.id, showingProfiles, connected]);
+  }, [mode, gitPath, selected?.id, active, showingProfiles, connected]);
 
   useEffect(() => {
     if (editing && !fieldEditor) setEditing(null);
@@ -354,23 +355,29 @@ export function App(): React.ReactElement {
   const scrollLogs = (delta: number) => {
     if (!run || events.length === 0) return;
     setLogPosition((position) => {
-      const start = logScrollOffset(events, run.runId, position);
-      const next = Math.max(0, Math.min(events.length - 1, start + delta));
-      return next === 0
-        ? null
-        : { runId: run.runId, endSeq: events[events.length - next - 1]!.seq };
+      const next =
+        logScrollOffset(events, run.runId, position, maxLogOffset) + delta;
+      if (next <= 0) return null;
+      if (next >= maxLogOffset) {
+        return maxLogOffset > 0 || logContent.height > logRows
+          ? { runId: run.runId, anchor: "start" }
+          : null;
+      }
+      return {
+        runId: run.runId,
+        anchor: events[events.length - next - 1]!.seq,
+      };
     });
   };
 
+  const mouseEnabled =
+    prompt === null &&
+    !fieldEditor &&
+    !confirmation &&
+    !editorBusy &&
+    !backendBusy;
   const withMousePaused = useMouse((event) => {
-    if (
-      prompt !== null ||
-      fieldEditor ||
-      confirmation ||
-      editorBusy ||
-      backendBusy
-    )
-      return;
+    if (!mouseEnabled) return;
     if (
       event.type === "click" &&
       tabBar.hasMeasured &&
@@ -401,7 +408,7 @@ export function App(): React.ReactElement {
     ) {
       scrollLogs(event.direction === "up" ? 1 : -1);
     }
-  });
+  }, mouseEnabled);
 
   const updateSave = (id: string, next?: ProfileSave) => {
     setSaves((current) => {
@@ -543,14 +550,24 @@ export function App(): React.ReactElement {
     setPollError(null);
   };
 
-  const checkCanQuit = (discardFailed: boolean) => {
+  const checkCanClose = (action: "quit" | "discard" | "clean-stop") => {
     if (pendingSaves.current.size || creating.current)
       throw new Error("Wait for profile saves to finish.");
-    if (
-      !discardFailed &&
-      Object.values(saves).some((entry) => entry?.state === "failed")
-    )
-      throw new Error("Unsaved profile changes · :retry-save · :revert · :q!");
+    if (action === "discard") return;
+    const failed = Object.entries(saves).flatMap(([id, save]) =>
+      save?.state === "failed"
+        ? [
+            `“${instances.find((instance) => instance.id === id)?.name ?? save.draft.name}”`,
+          ]
+        : [],
+    );
+    if (failed.length) {
+      const actionLabel = action === "clean-stop" ? "Clean stop" : "Quit";
+      const discardHint = action === "quit" ? " · :q! discard and quit" : "";
+      throw new Error(
+        `${actionLabel} blocked by failed saves for ${failed.join(", ")}. Select the affected tab and use :retry-save or :revert${discardHint}.`,
+      );
+    }
   };
 
   const executeCommand = async (input: string) => {
@@ -565,8 +582,8 @@ export function App(): React.ReactElement {
       }
       if (verb === "confirm" && !args) {
         if (!confirmation) throw new Error("There is no action to confirm.");
-        if (confirmation.action === "clean-stop") checkCanQuit(false);
         setConfirmation(null);
+        if (confirmation.action === "clean-stop") checkCanClose("clean-stop");
         if (confirmation.action === "delete") {
           const { instanceId } = confirmation;
           if (pendingSaves.current.has(instanceId))
@@ -595,7 +612,7 @@ export function App(): React.ReactElement {
         return;
       }
       if ((verb === "q" || verb === "q!") && !args) {
-        checkCanQuit(verb === "q!");
+        checkCanClose(verb === "q!" ? "discard" : "quit");
         exit();
         return;
       }
@@ -643,7 +660,7 @@ export function App(): React.ReactElement {
             name: selected.name,
           });
         } else if (args === "clean-stop") {
-          checkCanQuit(false);
+          checkCanClose("clean-stop");
           openBackend();
           setConfirmation({ action: "clean-stop" });
         } else if (args === "restart" || args === "kill") {
@@ -772,8 +789,9 @@ export function App(): React.ReactElement {
     { isActive: prompt !== null || fieldEditor !== null },
   );
 
-  useInput((input, key) => {
+  useInput((rawInput, key) => {
     if (editorBusy) return;
+    const input = stripMouseReports(rawInput);
     const entered = commandInput.current;
     if (entered !== null) {
       if (key.escape) updatePrompt(null);
@@ -814,11 +832,7 @@ export function App(): React.ReactElement {
         setEditing(null);
         setNotice(null);
       } else if (key.return) {
-        const value = choices
-          ? fieldEditor.value
-          : (suggestions[
-              Math.min(fieldEditor.suggestionIndex, suggestions.length - 1)
-            ]?.value ?? fieldEditor.value);
+        const value = fieldEditor.value;
         if (
           field.key === "port" &&
           (!/^\d+$/u.test(value) || Number(value) < 1 || Number(value) > 65_535)
@@ -840,12 +854,12 @@ export function App(): React.ReactElement {
             selected.id,
             updateProfileField(draft, field, value),
           );
-      } else if (editingDirectory && key.tab) {
+      } else if (key.tab && suggestions.length) {
         const suggestion =
           suggestions[
             Math.min(fieldEditor.suggestionIndex, suggestions.length - 1)
-          ];
-        if (suggestion) editValue(`${suggestion.value}/`);
+          ]!;
+        editValue(editingDirectory ? `${suggestion.value}/` : suggestion.value);
       } else if (
         key.upArrow ||
         key.downArrow ||
@@ -926,6 +940,10 @@ export function App(): React.ReactElement {
         profileActions.current.has(selected.id)
       )
         return;
+      if (field.kind === "readonly") {
+        setNotice("Mode is set at creation · :new git · :new docker");
+        return;
+      }
       setNotice(null);
       setEditing({
         instanceId: selected.id,
@@ -1041,7 +1059,10 @@ export function App(): React.ReactElement {
                   </Text>
                   <Text dimColor>
                     {" "}
-                    · {offset === 0 ? "Following" : "Paused · End to follow"}
+                    ·{" "}
+                    {offset === 0 && !firstLogPage
+                      ? "Following"
+                      : "Paused · End to follow"}
                   </Text>
                 </Text>
               </Box>
@@ -1052,7 +1073,9 @@ export function App(): React.ReactElement {
                 flexBasis={0}
                 minHeight={0}
                 overflow="hidden"
-                contentOffsetY={Math.max(0, logContent.height - logRows)}
+                contentOffsetY={
+                  firstLogPage ? 0 : Math.max(0, logContent.height - logRows)
+                }
               >
                 <Box ref={logContentRef} flexDirection="column" flexShrink={0}>
                   {visible.length ? (
@@ -1137,12 +1160,14 @@ function confirmationMessage(confirmation: Confirmation): string {
 function logScrollOffset(
   events: RunEvent[],
   runId: string | undefined,
-  position: { runId: string; endSeq: number } | null,
+  position: LogPosition | null,
+  maxOffset: number,
 ): number {
   if (!position || position.runId !== runId || events.length === 0) return 0;
+  if (position.anchor === "start") return maxOffset;
   let anchor = events.length - 1;
-  while (anchor > 0 && events[anchor]!.seq > position.endSeq) anchor -= 1;
-  return events.length - 1 - anchor;
+  while (anchor > 0 && events[anchor]!.seq > position.anchor) anchor -= 1;
+  return Math.min(maxOffset, events.length - 1 - anchor);
 }
 
 function tabWindow(count: number, selected: number, columns: number) {

@@ -23,12 +23,14 @@ test(
   },
   async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-tui-tabs-"));
+    const checkout = path.join(directory, "checkout");
+    await fs.mkdir(path.join(checkout, "child"), { recursive: true });
     const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
     process.env.PRAIRIELEARN_RUNTIME_DIR = directory;
     const config: GitLaunchConfig = {
       mode: "git",
-      path: "/profile-config",
-      branch: null,
+      path: path.join(directory, "check"),
+      branch: "main",
       port: 3000,
       isolated_database: "off",
       force_rebuild: false,
@@ -107,15 +109,20 @@ test(
         const { type, payload } = request;
         if (type === "hello") reply(status.backend);
         else if (type === "status.get") reply(status);
+        else if (type === "host.inspect")
+          reply({ currentBranch: "main", localBranches: ["main", "feature"] });
         else if (type === "logs.tail")
-          reply([
-            {
-              seq: 1,
+          reply(
+            Array.from({ length: 40 }, (_, index) => ({
+              seq: index + 1,
               phase: "run",
               source: "stdout",
-              message: `Tail of run ${payload.instanceId}`,
-            },
-          ]);
+              message:
+                index === 39
+                  ? `Tail of run ${payload.instanceId}`
+                  : `Log entry ${index + 1} for run ${payload.instanceId}`,
+            })),
+          );
         else if (type === "instance.update") {
           mutations.push(type);
           saveCount += 1;
@@ -167,9 +174,13 @@ test(
 
     let view: ReturnType<typeof render> | undefined;
     const frame = () => view?.lastFrame() ?? "";
-    const waitFor = async (pattern: RegExp) => {
+    const waitFor = async (condition: RegExp | (() => boolean)) => {
       const deadline = Date.now() + 3_000;
-      while (!pattern.test(frame())) {
+      const ready =
+        typeof condition === "function"
+          ? condition
+          : () => condition.test(frame());
+      while (!ready()) {
         assert.ok(Date.now() < deadline, frame());
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
@@ -203,7 +214,7 @@ test(
 
       key(":");
       await waitFor(/› :logs · Open retained logs in your editor/);
-      key("backend ");
+      key("back[<65;80;20Mend ");
       await waitFor(/› databases · Toggle linked database details/);
       key("\u001b[B");
       await waitFor(/› restart · Restart the backend and preserve instances/);
@@ -239,6 +250,11 @@ test(
       await waitFor(/Tail of run 0/);
       assert.match(frame(), /Profile name: alpha/);
       assert.match(frame(), /Configuration[\s\S]*Live logs · Following/);
+      key("\u001b[H");
+      await waitFor(/Log entry 1 for run 0/);
+      assert.match(frame(), /Log entry 2 for run 0/);
+      key("\u001b[F");
+      await waitFor(/Tail of run 0/);
 
       for (const shortcut of ["s", "x", "r", "b", "n", "q", "\u007f"])
         key(shortcut);
@@ -246,7 +262,7 @@ test(
 
       key("\r");
       await waitFor(/alpha█/);
-      key("-edited");
+      key("-ed[<65;80;20Mited");
       await waitFor(/alpha-edited█/);
       key("\r");
       await waitFor(/Saving…/);
@@ -264,6 +280,40 @@ test(
       await waitFor(/alpha-edited · stopped/);
       assert.equal(status.instances[0]?.config.quiet, true);
 
+      key("\u001b[B");
+      await waitFor(/› Mode: git/);
+      key("\r");
+      await waitFor(/Mode is set at creation/);
+      assert.equal(saveCount, 1);
+      key("\u001b[B");
+      await waitFor(/› PrairieLearn path/);
+      key("\r");
+      await waitFor(/checkout · directory/);
+      key("\t");
+      await waitFor(/child · directory/);
+      key("\r");
+      await waitFor(() => saveCount === 2 && !/█|Saving…/.test(frame()));
+      assert.equal(status.instances[0]?.config.mode, "git");
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).path,
+        checkout,
+      );
+
+      const beforeBranch = saveCount;
+      key("\u001b[B");
+      await waitFor(/› Branch\/ref/);
+      key("\r");
+      await waitFor(/› Current branch \(main\) · current/);
+      key("\r");
+      await waitFor(/Branch\/ref \(blank=current\): main$/m);
+      assert.equal(saveCount, beforeBranch);
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).branch,
+        "main",
+      );
+      key("\u001b[A".repeat(3));
+      await waitFor(/› Profile name: alpha-edited/);
+
       rejectSave = true;
       key("\r");
       await waitFor(/alpha-edited█/);
@@ -271,6 +321,9 @@ test(
       await waitFor(/alpha-edited-retry█/);
       key("\r");
       await waitFor(/The save was rejected/);
+      command("backend clean-stop");
+      await waitFor(/Clean stop blocked by failed saves for “alpha-edited”/);
+      assert.doesNotMatch(frame(), /:q!/);
       command("start");
       await waitFor(/Finish saving this profile/);
       assert.doesNotMatch(mutations.join(), /instance.start/);

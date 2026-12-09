@@ -6,7 +6,7 @@ import type { LaunchConfig } from "../core/types.js";
 type ConfigField = {
   label: string;
   key: string;
-  kind: "text" | "directory" | "boolean" | "choice";
+  kind: "text" | "directory" | "boolean" | "choice" | "readonly";
   choices?: string[];
 };
 
@@ -96,7 +96,7 @@ export function ConfigView({
   );
   const details: React.ReactNode[] = [];
 
-  if (editing) {
+  if (!readOnly && editing) {
     if (suggestions.length) {
       details.push(
         ...suggestions
@@ -130,17 +130,18 @@ export function ConfigView({
         </Text>,
       );
     }
-    const hint = editingDirectory
-      ? "↑/↓ choose · Tab complete · Enter save"
-      : suggestions.length || (field && fieldChoices(field))
-        ? "↑/↓ choose · Enter save · Esc cancel"
-        : "Enter save · Esc cancel";
+    const hint =
+      editingDirectory || editing.key === "branch"
+        ? "↑/↓ choose · Tab complete · Enter save"
+        : field && fieldChoices(field)
+          ? "↑/↓ choose · Enter save · Esc cancel"
+          : "Enter save · Esc cancel";
     details.push(
       <Text key="edit" wrap="truncate-end" dimColor>
         {hint}
       </Text>,
     );
-  } else {
+  } else if (!readOnly) {
     details.push(
       ...configDetails(draft, field, hostInfo).map((detail) => (
         <Text key={detail} wrap="truncate-end" dimColor>
@@ -162,21 +163,18 @@ export function ConfigView({
         </Text>
         <Text dimColor>
           {" · "}
-          {saving
-            ? "Saving…"
-            : readOnly
-              ? "Read-only · stop to edit"
-              : "Enter edit"}
+          {readOnly ? "Read-only" : saving ? "Saving…" : "Enter edit"}
         </Text>
       </Text>
       {fields.slice(start, start + fieldRows).map((entry, index) => {
-        const highlighted = start + index === fieldIndex;
-        const open = editing?.key === entry.key;
+        const highlighted = !readOnly && start + index === fieldIndex;
+        const open = !readOnly && editing?.key === entry.key;
+        const value = displayProfileFieldValue(profile, entry.key);
         return (
           <Box key={entry.key} height={1}>
             <Box flexShrink={0}>
               <Text color={highlighted ? "cyan" : undefined}>
-                {highlighted ? "› " : "  "}
+                {highlighted ? "› " : readOnly ? "" : "  "}
                 {entry.label}
                 {": "}
               </Text>
@@ -188,7 +186,11 @@ export function ConfigView({
               >
                 {open
                   ? `${editing.value}█`
-                  : displayProfileFieldValue(profile, entry.key)}
+                  : readOnly && entry.kind === "boolean"
+                    ? value === "true"
+                      ? "✓"
+                      : "✗"
+                    : value}
               </Text>
             </Box>
           </Box>
@@ -281,11 +283,37 @@ export function configFields(config: LaunchConfig): ConfigField[] {
   ];
 }
 
-export function profileFields(config: LaunchConfig): ConfigField[] {
+export function profileFields(
+  config: LaunchConfig,
+  readOnly = false,
+): ConfigField[] {
+  const mode: ConfigField = { label: "Mode", key: "mode", kind: "readonly" };
+  const fields = configFields(config);
+  if (!readOnly) {
+    return [
+      { label: "Profile name", key: "name", kind: "text" },
+      mode,
+      ...fields,
+    ];
+  }
+
+  // The profile header already shows the name and port.
+  const defaults =
+    config.mode === "git" ? defaultGitConfig() : defaultDockerConfig();
   return [
-    { label: "Profile name", key: "name", kind: "text" },
-    { label: "Mode", key: "mode", kind: "choice", choices: ["git", "docker"] },
-    ...configFields(config),
+    mode,
+    ...fields
+      .filter(
+        ({ key }) =>
+          key === "path" ||
+          key === "course_path" ||
+          (key !== "port" &&
+            displayFieldValue(config, key) !==
+              displayFieldValue(defaults, key)),
+      )
+      .map((field) =>
+        field.key === "branch" ? { ...field, label: "Branch/ref" } : field,
+      ),
   ];
 }
 
@@ -326,14 +354,8 @@ export function updateProfileField(
   value: string,
 ): ProfileDraft {
   const { config } = draft;
+  if (field.kind === "readonly") return draft;
   if (field.key === "name") return { ...draft, name: value.trim() };
-  if (field.key === "mode") {
-    const next =
-      value === "docker"
-        ? defaultDockerConfig(config.port)
-        : defaultGitConfig(config.port);
-    return { ...draft, config: { ...next, quiet: config.quiet } };
-  }
   if (config.mode === "git") {
     if (field.key === "branch") {
       const branch = value.trim().replace(/^origin\//u, "");
