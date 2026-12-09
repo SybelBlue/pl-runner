@@ -403,17 +403,21 @@ test("summarizes an active run on one line and prioritizes database isolation", 
       <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
       { columns: 80 },
     ),
-    "db main · git · main · ✗ watch upstream · ✓ local only",
+    "db main · ✗ watch upstream · git:main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
     branch: "a-branch-name-that-is-too-long-for-the-config-bar",
-    isolated_database: "ephemeral" as const,
+    isolated_database: "persistent" as const,
   };
   const narrow = renderToString(<RunConfigBar config={longBranch} />, {
     columns: 32,
   });
-  assert.match(narrow, /^db ephemeral · git · .*…$/);
+  assert.match(narrow, /^db persistent · ✓ watch upstream/);
+  assert.equal(
+    renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
+    "db main · ✓ watch upstream · git · ✓ local only",
+  );
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),
     "docker",

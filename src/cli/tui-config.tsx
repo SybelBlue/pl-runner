@@ -60,27 +60,31 @@ export function RunConfigBar({
 }: {
   config: LaunchConfig;
 }): React.ReactElement {
-  const items: string[] = [config.mode];
+  const items: string[] = [];
   if (config.mode === "git") {
-    if (config.branch) items.push(config.branch);
+    items.push(config.branch ? `git ${config.branch}` : "git");
     if (config.force_rebuild) items.push("✓ make deps");
-    if (config.no_watch_upstream) items.push("✗ watch upstream");
-  } else if (config.image !== DEFAULT_DOCKER_IMAGE_TAG) {
-    items.push(config.image);
+  } else {
+    items.push("docker");
+    if (config.image !== DEFAULT_DOCKER_IMAGE_TAG) items.push(config.image);
   }
   if (config.local_only) items.push("✓ local only");
 
   return (
     <Box height={1} flexShrink={0} overflow="hidden">
-      <Text wrap="truncate-end">
-        {config.mode === "git" ? (
-          <>
+      {config.mode === "git" ? (
+        <Box flexShrink={0}>
+          <Text>
             <Text color="yellow">
               db {databaseIsolationLabel(config.isolated_database)}
             </Text>
             {" · "}
-          </>
-        ) : null}
+            {config.no_watch_upstream ? "✗" : "✓"} watch upstream
+          </Text>
+        </Box>
+      ) : null}
+      <Text wrap="truncate-end">
+        {config.mode === "git" ? " · " : ""}
         {items.join(" · ")}
       </Text>
     </Box>
