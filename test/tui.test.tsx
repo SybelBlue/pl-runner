@@ -403,7 +403,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
       <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
       { columns: 80 },
     ),
-    "db main · ✗ watch upstream · git:main · ✓ local only",
+    "db main · ✗ watch upstream · git main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
