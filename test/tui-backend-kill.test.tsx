@@ -38,7 +38,7 @@ test(
     try {
       await requestBackend("status.get", {});
       view = render(<App />);
-      await waitUntil(/backend connected/);
+      await waitUntil(/No profiles configured · :new/);
       view.stdin.write(":backend");
       view.stdin.write("\r");
       await waitUntil(/Backend controls/);

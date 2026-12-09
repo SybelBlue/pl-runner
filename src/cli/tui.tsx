@@ -191,12 +191,18 @@ export function App(): React.ReactElement {
     directoryResults?.value === fieldEditor?.value ? directoryResults : null;
   const showingProfiles = !showBackend && !showHelp;
 
-  const tabs = tabWindow(instances.length, selectedIndex, columns);
+  const tabs = [...instances, null];
+  const tabIndex = showBackend
+    ? instances.length
+    : selected
+      ? selectedIndex
+      : -1;
+  const tabRange = tabWindow(tabs.length, tabIndex, columns);
   const splitWorkspace = !active && columns >= 104;
-  const commandRows = Math.min(5, Math.floor((rows - 5) / 3));
+  const commandRows = Math.min(5, Math.floor((rows - 4) / 3));
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
-    : Math.max(2, rows - 5);
+    : Math.max(2, rows - 4);
   const configRows = splitWorkspace
     ? workspaceRows
     : Math.max(0, Math.min(workspaceRows - 2, Math.ceil(workspaceRows / 2)));
@@ -220,8 +226,7 @@ export function App(): React.ReactElement {
   };
 
   useEffect(() => {
-    if (showBackend && (!showDatabases || backendBusy || backendPollingPaused))
-      return;
+    if (showBackend && (backendBusy || backendPollingPaused)) return;
 
     const generation = pollGeneration.current;
     let cancelled = false;
@@ -278,7 +283,6 @@ export function App(): React.ReactElement {
   }, [
     selectedId,
     showBackend,
-    showDatabases,
     backendBusy,
     backendPollingPaused,
     pollRevision,
@@ -353,6 +357,21 @@ export function App(): React.ReactElement {
     if (id !== selectedId) setLogPosition(null);
   };
 
+  const openBackend = () => {
+    if (!showBackend) requestRefresh();
+    setShowBackend(true);
+    setShowHelp(false);
+    setPollError(null);
+    setNotice(null);
+  };
+
+  const showTab = (index: number) => {
+    const instance = tabs[index];
+    if (instance === null) {
+      if (!showBackend || showHelp) openBackend();
+    } else if (instance) showProfile(instance.id);
+  };
+
   const scrollLogs = (delta: number) => {
     if (!run || events.length === 0) return;
     setLogPosition((position) => {
@@ -385,16 +404,16 @@ export function App(): React.ReactElement {
       mouseEventIsInside(event, tabBar)
     ) {
       const x = event.x - tabBar.left - 1;
-      const slot = Math.floor((x - tabs.gutter) / tabs.width);
+      const slot = Math.floor((x - tabRange.gutter) / tabRange.width);
       const index =
         slot < 0
-          ? tabs.start - 1
-          : slot >= tabs.end - tabs.start
-            ? tabs.end
-            : tabs.start + slot;
-      const target = instances[index];
-      if (target && x < tabs.gutter * 2 + (tabs.end - tabs.start) * tabs.width)
-        showProfile(target.id);
+          ? tabRange.start - 1
+          : Math.min(tabRange.start + slot, tabRange.end);
+      if (
+        x <
+        tabRange.gutter * 2 + (tabRange.end - tabRange.start) * tabRange.width
+      )
+        showTab(index);
     } else if (
       event.type === "wheel" &&
       showingProfiles &&
@@ -542,13 +561,6 @@ export function App(): React.ReactElement {
     } finally {
       setBackendBusy(false);
     }
-  };
-
-  const openBackend = () => {
-    if (!showBackend) requestRefresh();
-    setShowBackend(true);
-    setShowHelp(false);
-    setPollError(null);
   };
 
   const checkCanClose = (action: "quit" | "discard" | "clean-stop") => {
@@ -830,7 +842,7 @@ export function App(): React.ReactElement {
             const direction = key.upArrow ? -1 : 1;
             updatePrompt(
               entered.text,
-              choices[moveSuggestion(index, choices.length, direction)]!.value,
+              choices[cycleIndex(index, choices.length, direction)]!.value,
             );
           }
         }
@@ -901,9 +913,8 @@ export function App(): React.ReactElement {
             return {
               ...current,
               suggestionValue:
-                suggestions[
-                  moveSuggestion(index, suggestions.length, direction)
-                ]!.value,
+                suggestions[cycleIndex(index, suggestions.length, direction)]!
+                  .value,
             };
           });
         }
@@ -933,12 +944,7 @@ export function App(): React.ReactElement {
       return;
     }
     if ((key.leftArrow || key.rightArrow) && !backendBusy) {
-      const id = relativeInstanceId(
-        instances,
-        selectedId,
-        key.leftArrow ? -1 : 1,
-      );
-      if (id) showProfile(id);
+      showTab(cycleIndex(tabIndex, tabs.length, key.leftArrow ? -1 : 1));
       return;
     }
     if (!showingProfiles || !selected) return;
@@ -988,23 +994,11 @@ export function App(): React.ReactElement {
 
   return (
     <Box flexDirection="column" height={rows}>
-      <Box justifyContent="space-between" flexShrink={0} height={1}>
-        <Text bold wrap="truncate-end">
-          PrairieLearn Host Manager
-        </Text>
-        <Text color={connected ? "green" : "yellow"} wrap="truncate-end">
-          {connected
-            ? "backend connected"
-            : showBackend
-              ? "backend offline"
-              : "reconnecting…"}
-        </Text>
-      </Box>
       <Box ref={tabRef} height={1} flexShrink={0} overflow="hidden">
-        <ProfileTabs
-          instances={instances}
-          selectedIndex={selectedIndex}
+        <Tabs
           tabs={tabs}
+          selectedIndex={tabIndex}
+          range={tabRange}
           saves={saves}
         />
       </Box>
@@ -1159,11 +1153,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function moveSuggestion(
-  index: number,
-  length: number,
-  direction: -1 | 1,
-): number {
+function cycleIndex(index: number, length: number, direction: -1 | 1): number {
   if (index < 0) return direction < 0 ? length - 1 : 0;
   return (index + direction + length) % length;
 }
@@ -1212,31 +1202,31 @@ function tabWindow(count: number, selected: number, columns: number) {
   return { start, end: Math.min(count, start + slots), width, gutter };
 }
 
-function ProfileTabs({
-  instances,
-  selectedIndex,
+function Tabs({
   tabs,
+  selectedIndex,
+  range,
   saves,
 }: {
-  instances: InstanceStatus[];
+  tabs: (InstanceStatus | null)[];
   selectedIndex: number;
-  tabs: ReturnType<typeof tabWindow>;
+  range: ReturnType<typeof tabWindow>;
   saves: Record<string, ProfileSave | undefined>;
 }): React.ReactElement {
   return (
     <>
-      {tabs.gutter > 0 ? (
-        <Box width={tabs.gutter}>
-          <Text dimColor>{tabs.start > 0 ? "‹" : " "}</Text>
+      {range.gutter > 0 ? (
+        <Box width={range.gutter}>
+          <Text dimColor>{range.start > 0 ? "‹" : " "}</Text>
         </Box>
       ) : null}
-      {instances.slice(tabs.start, tabs.end).map((instance, index) => {
-        const selected = index + tabs.start === selectedIndex;
-        const state = saves[instance.id]?.state;
+      {tabs.slice(range.start, range.end).map((instance, index) => {
+        const selected = index + range.start === selectedIndex;
+        const state = instance ? saves[instance.id]?.state : undefined;
         return (
           <Box
-            key={instance.id}
-            width={tabs.width}
+            key={instance ? `profile:${instance.id}` : "backend"}
+            width={range.width}
             flexShrink={0}
             paddingLeft={1}
           >
@@ -1247,10 +1237,10 @@ function ProfileTabs({
             ) : null}
             <Text
               bold={selected}
-              color={selected ? "cyan" : undefined}
+              color={selected ? "cyan" : instance ? undefined : "gray"}
               wrap="truncate-end"
             >
-              {instance.name}
+              {instance?.name ?? "(backend)"}
             </Text>
             {selected || state ? (
               <Box flexShrink={0}>
@@ -1265,9 +1255,9 @@ function ProfileTabs({
           </Box>
         );
       })}
-      {tabs.gutter > 0 ? (
-        <Box width={tabs.gutter}>
-          <Text dimColor>{tabs.end < instances.length ? "›" : " "}</Text>
+      {range.gutter > 0 ? (
+        <Box width={range.gutter}>
+          <Text dimColor>{range.end < tabs.length ? "›" : " "}</Text>
         </Box>
       ) : null}
     </>
@@ -1393,18 +1383,6 @@ export function ProfileHeader({
       </Text>
     </Box>
   );
-}
-
-export function relativeInstanceId(
-  instances: InstanceStatus[],
-  selectedId: string | null,
-  delta: -1 | 1,
-): string | null {
-  const current = Math.max(
-    0,
-    instances.findIndex((instance) => instance.id === selectedId),
-  );
-  return instances[current + delta]?.id ?? null;
 }
 
 export function LogLine({ event }: { event: RunEvent }): React.ReactElement {

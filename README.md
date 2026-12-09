@@ -32,7 +32,7 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 
 ## Dashboard
 
-Each profile has a tab with its configuration and live log tail. Click a tab or use Left/Right to select the adjacent profile. Use `:tab <name>` to jump directly.
+Each profile has a tab with its configuration and live log tail. The `(backend)` tab comes last and appears grey when inactive. Click a tab or use Left/Right to cycle through the tabs, wrapping at either end. Use `:tab <name>` to jump directly to a profile.
 
 - Press `:` to preview commands and short descriptions. Type to filter and use Up/Down to select a completion. Enter runs the typed command or the completion you selected. Tab inserts a completion into the prompt for further editing. Space after `:backend` or `:tab` shows its argument completions.
 - Use Up/Down to select a config field and Enter to edit it. In a path or branch field, Up/Down selects a suggestion and Tab inserts it for further editing. Enter saves the typed value or the suggestion you selected. Escape cancels the edit. Active runs show a one-line config summary above the full-width logs. The Git summary shows database isolation in yellow and `git` in blue. When upstream watching is enabled in the config, a blue `⊙` appears before `git`.

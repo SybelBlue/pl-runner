@@ -113,7 +113,8 @@ test(
           );
         const { type, payload } = request;
         if (type === "hello") reply(status.backend);
-        else if (type === "status.get") reply(status);
+        else if (type === "status.get" || type === "backend.status")
+          reply(status);
         else if (type === "host.inspect")
           reply({ currentBranch: "main", localBranches: ["main", "feature"] });
         else if (type === "logs.tail")
@@ -210,12 +211,13 @@ test(
         });
         view!.stdout.emit("resize");
       };
+      const tabStrip = () => frame().split("\n")[0] ?? "";
       await waitFor(/Tail of run 0/);
-      resize(120, 28);
+      resize(144, 28);
       await waitFor(/Configuration.*Live logs/);
+      assert.match(tabStrip(), /\[alpha\].*omega\s+\(backend\)\s*$/);
       resize(80, 24);
       await waitFor(/epsilon.*›/);
-      const tabStrip = () => frame().split("\n")[1] ?? "";
       assert.match(tabStrip(), /\[alpha\].*beta.*gamma.*delta.*epsilon.*›/);
 
       key(":");
@@ -251,9 +253,15 @@ test(
       key("\u001b[C");
       await waitFor(/omega · stopped/);
       key("\u001b[C");
-      assert.match(frame(), /omega · stopped/);
+      await waitFor(/Backend controls\nState: connected/);
+      assert.match(tabStrip(), /omega\s+\[\(backend\)\]\s*$/);
+      key("\u001b[C");
+      await waitFor(/Tail of run 0/);
+      assert.match(tabStrip(), /\[alpha\]/);
       key("\u001b[D");
-      await waitFor(/long tab name · stopped/);
+      await waitFor(/Backend controls\nState: connected/);
+      key("\u001b[D");
+      await waitFor(/omega · stopped/);
 
       resize(64, 16);
       command("tab alpha");

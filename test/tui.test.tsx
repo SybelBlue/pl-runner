@@ -9,7 +9,6 @@ import {
   ProfileHeader,
   canRestart,
   logColor,
-  relativeInstanceId,
   titlebarSequence,
   visibleLogEvents,
 } from "../src/cli/tui.tsx";
@@ -86,26 +85,6 @@ test("renders the dashboard status summary", () => {
     view.lastFrame() ?? "",
     /alpha · running · localhost:3000 · run 12345678/,
   );
-});
-
-test("navigates profiles in the corresponding direction and stops at the edges", () => {
-  const instances: InstanceStatus[] = [
-    { id: "one", name: "one", config: gitConfig, run: null },
-    { id: "two", name: "two", config: dockerConfig, run: null },
-    { id: "three", name: "three", config: gitConfig, run: null },
-  ];
-  const view = render(<ProfileHeader instance={instances[1]!} />);
-  assert.match(view.lastFrame() ?? "", /two · stopped · localhost:3001/);
-  assert.equal(relativeInstanceId(instances, "two", -1), "one");
-  assert.equal(relativeInstanceId(instances, "two", 1), "three");
-  assert.equal(relativeInstanceId(instances, "one", -1), null);
-  assert.equal(relativeInstanceId(instances, "three", 1), null);
-});
-
-test("disables relative navigation when only one profile exists", () => {
-  const instances = [{ id: "one", name: "main", config: gitConfig, run: null }];
-  assert.equal(relativeInstanceId(instances, "one", -1), null);
-  assert.equal(relativeInstanceId(instances, "one", 1), null);
 });
 
 test("only enables restart while the instance is running", () => {

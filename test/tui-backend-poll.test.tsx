@@ -119,7 +119,9 @@ test(
         server.listen(runtimePaths().backendSocket, resolve);
       });
       view = render(<App />);
-      await waitUntil(() => /backend connected/.test(view?.lastFrame() ?? ""));
+      await waitUntil(() =>
+        /scratch · stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
+      );
       view.stdin.write(":backend");
       view.stdin.write("\r");
       await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
