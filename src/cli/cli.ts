@@ -388,10 +388,11 @@ async function attachToRun(
     afterSeq: 0,
     stream: "all",
   });
+  const printEvent = createEventPrinter(json);
   let lastSeq = 0;
   for (const event of initial) {
     lastSeq = Math.max(lastSeq, event.seq);
-    if (!quiet) printEvent(event, json);
+    if (!quiet) printEvent(event);
   }
   const subscription = await subscribeLogs(
     instanceId,
@@ -400,7 +401,7 @@ async function attachToRun(
     "all",
     (event) => {
       lastSeq = Math.max(lastSeq, event.seq);
-      if (!quiet) printEvent(event, json);
+      if (!quiet) printEvent(event);
     },
   );
   let interrupted = false;
@@ -457,10 +458,11 @@ async function printLogs(parsed: Parsed): Promise<number> {
     afterSeq: 0,
     stream: parsed.stream,
   });
+  const printEvent = createEventPrinter(parsed.json);
   let lastSeq = 0;
   for (const event of events) {
     lastSeq = Math.max(lastSeq, event.seq);
-    printEvent(event, parsed.json);
+    printEvent(event);
   }
   if (!parsed.follow || run.state === "stopped" || run.state === "failed")
     return 0;
@@ -469,7 +471,7 @@ async function printLogs(parsed: Parsed): Promise<number> {
     run.runId,
     lastSeq,
     parsed.stream,
-    (event) => printEvent(event, parsed.json),
+    printEvent,
   );
   let interrupted = false;
   const onSigint = () => {
@@ -658,8 +660,14 @@ function printControlResult(
   }
 }
 
-function printEvent(event: RunEvent, json: boolean): void {
-  console.log(json ? JSON.stringify(event) : formatRunEvent(event));
+function createEventPrinter(json: boolean): (event: RunEvent) => void {
+  let previousPhase: string | undefined;
+  return (event) => {
+    console.log(
+      json ? JSON.stringify(event) : formatRunEvent(event, previousPhase),
+    );
+    previousPhase = event.phase;
+  };
 }
 
 function printError(error: unknown, json: boolean): void {

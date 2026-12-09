@@ -5,11 +5,52 @@ import path from "node:path";
 import test from "node:test";
 import {
   EventLog,
+  formatRunEvent,
   omitDependencyPackageChanges,
   readEvents,
   sanitizeTerminalText,
 } from "../src/worker/event-log.ts";
 import type { RunEvent } from "../src/core/types.ts";
+
+test("formats every run phase with a five-column lowercase prefix", () => {
+  const prefixes = {
+    preparing: "prep ",
+    starting: "boot ",
+    running: "run  ",
+    stopping: "stop ",
+    stopped: "done ",
+    failed: "fail ",
+    support: "svcs ",
+    dependencies: "deps ",
+    server: "serv ",
+    "docker-daemon": "dock ",
+    cleanup: "cln  ",
+    "unrecognized-phase": "???? ",
+  };
+  for (const [phase, prefix] of Object.entries(prefixes)) {
+    const formatted = formatRunEvent({ ...event(10_001, "message"), phase });
+    assert.equal(formatted.slice(0, 5), prefix);
+    assert.equal(formatted.slice(5), "message");
+  }
+});
+
+test("only labels the first event in each consecutive group", () => {
+  const phases = ["preparing", "preparing", "server", "server", "preparing"];
+  const lines = phases.map((phase, index) =>
+    formatRunEvent(
+      { ...event(index + 1, "message"), phase },
+      phases[index - 1],
+    ),
+  );
+
+  assert.deepEqual(lines, [
+    "prep message",
+    "     message",
+    "serv message",
+    "     message",
+    "prep message",
+  ]);
+});
 
 test("sanitizes terminal control sequences", () => {
   assert.equal(

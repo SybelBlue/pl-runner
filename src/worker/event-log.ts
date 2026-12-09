@@ -4,13 +4,41 @@ import type { LogSource, Logger, RunEvent } from "../core/types.js";
 
 const MAX_RUN_LOG_BYTES = 10 * 1024 * 1024;
 const MEMORY_TAIL_ENTRIES = 1_000;
+const phaseLabels = new Map([
+  ["preparing", "prep"],
+  ["starting", "boot"],
+  ["running", "run"],
+  ["stopping", "stop"],
+  ["stopped", "done"],
+  ["failed", "fail"],
+  ["support", "svcs"],
+  ["dependencies", "deps"],
+  ["server", "serv"],
+  ["docker-daemon", "dock"],
+  ["cleanup", "cln"],
+]);
 
 export function eventLogFile(runDir: string): string {
   return path.join(runDir, "events.jsonl");
 }
 
-export function formatRunEvent(event: RunEvent): string {
-  return `[${event.phase}] ${event.source}: ${event.message}`;
+export function formatRunEventPrefix(
+  phase: string,
+  previousPhase?: string,
+): string {
+  const label = phaseLabels.get(phase) ?? "????";
+  const previousLabel =
+    previousPhase === undefined
+      ? undefined
+      : (phaseLabels.get(previousPhase) ?? "????");
+  return (label === previousLabel ? "" : label).padEnd(5);
+}
+
+export function formatRunEvent(
+  event: RunEvent,
+  previousPhase?: string,
+): string {
+  return `${formatRunEventPrefix(event.phase, previousPhase)}${event.message}`;
 }
 
 export function sanitizeTerminalText(value: string): string {

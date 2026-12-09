@@ -561,21 +561,28 @@ test("keeps normal output neutral and accents status, warnings, and errors", () 
 
 test("indents wrapped log output past the event prefix", () => {
   const longEvent: RunEvent = {
-    ...event(304, "stdout"),
+    ...event(10_001, "stdout"),
+    phase: "docker-daemon",
     message:
       "$ tsx watch --clear-screen=false --tsconfig src/tsconfig.json --include **/*.sql",
   };
-  const output = renderToString(
-    <Box width={50}>
-      <LogLine event={longEvent} />
-    </Box>,
-    { columns: 50 },
-  );
-  const lines = output.split("\n");
+  for (const [previousPhase, prefix] of [
+    [undefined, "dock "],
+    ["docker-daemon", "     "],
+  ] as const) {
+    const output = renderToString(
+      <Box width={50}>
+        <LogLine event={longEvent} previousPhase={previousPhase} />
+      </Box>,
+      { columns: 50 },
+    );
+    const lines = output.split("\n");
 
-  assert.ok(lines.length > 1);
-  assert.equal(lines[0]?.slice(0, 18), " 304 server       ");
-  for (const line of lines.slice(1)) assert.match(line, /^ {18}/);
+    assert.ok(lines.length > 1);
+    assert.equal(lines[0]?.slice(0, 5), prefix);
+    assert.equal(lines[0]?.[5], "$");
+    for (const line of lines.slice(1)) assert.match(line, /^ {5}\S/);
+  }
 });
 
 test("does not overlap mixed log events when a message wraps", () => {
@@ -587,7 +594,11 @@ test("does not overlap mixed log events when a message wraps", () => {
         "A long command with enough content that it wraps onto another terminal line",
     },
     { ...event(546, "stderr"), message: "make: *** [dev] Error 130" },
-    { ...event(547, "system"), message: "make dev exited with 130" },
+    {
+      ...event(547, "system"),
+      phase: "failed",
+      message: "make dev exited with 130",
+    },
   ];
   const output = renderToString(
     <Box
@@ -598,16 +609,20 @@ test("does not overlap mixed log events when a message wraps", () => {
       contentOffsetY={1}
     >
       <Box flexDirection="column" flexShrink={0}>
-        {events.map((item) => (
-          <LogLine key={item.seq} event={item} />
+        {events.map((item, index) => (
+          <LogLine
+            key={item.seq}
+            event={item}
+            previousPhase={events[index - 1]?.phase}
+          />
         ))}
       </Box>
     </Box>,
     { columns: 70 },
   );
 
-  assert.match(output, /^ 546 server {7}make: \*\*\* \[dev\] Error 130$/m);
-  assert.match(output, /^ 547 server {7}make dev exited with 130$/m);
+  assert.match(output, /^ {5}make: \*\*\* \[dev\] Error 130$/m);
+  assert.match(output, /^fail make dev exited with 130$/m);
   assert.doesNotMatch(output, /Error 130\S/);
 });
 

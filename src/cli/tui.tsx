@@ -57,6 +57,7 @@ import {
   instanceNameSchema,
   type HostInspection,
 } from "../core/protocol.js";
+import { formatRunEventPrefix } from "../worker/event-log.js";
 import type { DOMElement } from "ink";
 import type {
   InstanceStatus,
@@ -1098,8 +1099,12 @@ export function App(): React.ReactElement {
               >
                 <Box ref={logContentRef} flexDirection="column" flexShrink={0}>
                   {visible.length ? (
-                    visible.map((event) => (
-                      <LogLine key={event.seq} event={event} />
+                    visible.map((event, index) => (
+                      <LogLine
+                        key={event.seq}
+                        event={event}
+                        previousPhase={visible[index - 1]?.phase}
+                      />
                     ))
                   ) : (
                     <Text dimColor>
@@ -1385,13 +1390,20 @@ export function ProfileHeader({
   );
 }
 
-export function LogLine({ event }: { event: RunEvent }): React.ReactElement {
+export function LogLine({
+  event,
+  previousPhase,
+}: {
+  event: RunEvent;
+  previousPhase?: string;
+}): React.ReactElement {
   const color = logColor(event);
+  const prefix = formatRunEventPrefix(event.phase, previousPhase);
   return (
     <Box flexShrink={0}>
-      <Box width={18} flexShrink={0}>
+      <Box width={prefix.length} flexShrink={0}>
         <Text dimColor color={color}>
-          {String(event.seq).padStart(4)} {event.phase.padEnd(12)}{" "}
+          {prefix}
         </Text>
       </Box>
       <Box flexGrow={1}>

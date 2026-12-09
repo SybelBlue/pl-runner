@@ -23,7 +23,10 @@ export async function openRunLog(
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-log-"));
   const file = path.join(directory, "run.log");
   try {
-    await fs.writeFile(file, `${events.map(formatRunEvent).join("\n")}\n`, {
+    const lines = events.map((event, index) =>
+      formatRunEvent(event, events[index - 1]?.phase),
+    );
+    await fs.writeFile(file, `${lines.join("\n")}\n`, {
       mode: 0o600,
     });
     await withTerminal(() => runEditor(file));
