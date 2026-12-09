@@ -68,7 +68,7 @@ test("parses isolation modes and backend database options", () => {
     parseArgs(["run", "--isolated-database"]).options.isolated_database,
     "persistent",
   );
-  for (const mode of ["off", "persistent", "ephemeral"]) {
+  for (const mode of ["main", "off", "persistent", "ephemeral"]) {
     const parsed = parseArgs([
       "run",
       "--isolated-database",
@@ -76,25 +76,26 @@ test("parses isolation modes and backend database options", () => {
       "--path",
       "/pl",
     ]);
-    assert.equal(parsed.options.isolated_database, mode);
+    const expected = mode === "main" ? "off" : mode;
+    assert.equal(parsed.options.isolated_database, expected);
     assert.equal(parsed.options.path, "/pl");
     assert.equal(
       parseArgs(["run", `--isolated-database=${mode}`]).options
         .isolated_database,
-      mode,
+      expected,
     );
   }
   assert.throws(
     () => parseArgs(["run", "--isolated-database", "temporary"]),
-    /must be off, persistent, or ephemeral/,
+    /must be one of main, persistent, ephemeral/,
   );
   assert.throws(
     () => parseArgs(["run", "--isolated-database="]),
-    /must be off, persistent, or ephemeral/,
+    /must be one of main, persistent, ephemeral/,
   );
   assert.throws(
     () => parseArgs(["run", "--isolated-database=temporary"]),
-    /must be off, persistent, or ephemeral/,
+    /must be one of main, persistent, ephemeral/,
   );
   const parsed = parseArgs([
     "backend",

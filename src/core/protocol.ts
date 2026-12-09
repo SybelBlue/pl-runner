@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseDatabaseIsolation } from "./database.js";
 import type { PreflightDependencies } from "../system/deps.js";
 import type { DockerImageInfo } from "../worker/docker.js";
 import type {
@@ -20,7 +21,10 @@ const gitConfigSchema = z.object({
   path: z.string().min(1),
   branch: z.string().nullable(),
   port: portSchema,
-  isolated_database: z.enum(["off", "persistent", "ephemeral"]).default("off"),
+  isolated_database: z.preprocess(
+    (value) => parseDatabaseIsolation(value) ?? value,
+    z.enum(["off", "persistent", "ephemeral"]).default("off"),
+  ),
   force_rebuild: z.boolean(),
   local_only: z.boolean(),
   no_watch_upstream: z.boolean(),

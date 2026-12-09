@@ -38,20 +38,25 @@ test(
     try {
       await requestBackend("status.get", {});
       view = render(<App />);
-      await waitUntil(/backend connected/);
-      view.stdin.write("b");
+      await waitUntil(/No profiles configured · :new/);
+      view.stdin.write(":backend");
+      view.stdin.write("\r");
       await waitUntil(/Backend controls/);
-      view.stdin.write("d");
+      view.stdin.write(":backend databases");
+      view.stdin.write("\r");
       await waitUntil(/Linked databases/);
-      view.stdin.write("k");
+      view.stdin.write(":backend kill");
+      view.stdin.write("\r");
       await waitUntil(/Backend killed/);
       await new Promise((resolve) => setTimeout(resolve, 1100));
       assert.match(view.lastFrame() ?? "", /Backend killed/);
+      assert.match(view.lastFrame() ?? "", /^State: not connected$/m);
       assert.doesNotMatch(
         view.lastFrame() ?? "",
         /pl-runner backend is not running/,
       );
-      view.stdin.write("r");
+      view.stdin.write(":backend restart");
+      view.stdin.write("\r");
       await waitUntil(/Backend restarted/);
       assert.match(view.lastFrame() ?? "", /State: connected/);
       assert.match(view.lastFrame() ?? "", /Linked databases/);

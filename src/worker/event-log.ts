@@ -5,6 +5,14 @@ import type { LogSource, Logger, RunEvent } from "../core/types.js";
 const MAX_RUN_LOG_BYTES = 10 * 1024 * 1024;
 const MEMORY_TAIL_ENTRIES = 1_000;
 
+export function eventLogFile(runDir: string): string {
+  return path.join(runDir, "events.jsonl");
+}
+
+export function formatRunEvent(event: RunEvent): string {
+  return `[${event.phase}] ${event.source}: ${event.message}`;
+}
+
 export function sanitizeTerminalText(value: string): string {
   return value
     .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
@@ -137,22 +145,29 @@ export async function readEvents(
   afterSeq = 0,
 ): Promise<RunEvent[]> {
   try {
-    const contents = await fs.readFile(file, "utf8");
-    const events: RunEvent[] = [];
-    for (const line of contents.split(/\r?\n/)) {
-      if (!line) continue;
-      try {
-        const event = JSON.parse(line) as RunEvent;
-        if (typeof event.seq === "number" && event.seq > afterSeq)
-          events.push(event);
-      } catch {
-        // Ignore a partial final line while another process is appending.
-      }
-    }
-    return events.slice(-limit);
+    return (await readEventLog(file, afterSeq)).slice(-limit);
   } catch {
     return [];
   }
+}
+
+export async function readEventLog(
+  file: string,
+  afterSeq = 0,
+): Promise<RunEvent[]> {
+  const contents = await fs.readFile(file, "utf8");
+  const events: RunEvent[] = [];
+  for (const line of contents.split(/\r?\n/)) {
+    if (!line) continue;
+    try {
+      const event = JSON.parse(line) as RunEvent;
+      if (typeof event.seq === "number" && event.seq > afterSeq)
+        events.push(event);
+    } catch {
+      // Ignore a partial final line while another process is appending.
+    }
+  }
+  return events;
 }
 
 async function capEventLog(file: string): Promise<void> {

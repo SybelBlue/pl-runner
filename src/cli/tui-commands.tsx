@@ -1,0 +1,205 @@
+import React from "react";
+import { Box, Text } from "ink";
+import { instanceNameKey } from "../core/instances.js";
+import type { BackendPayload } from "../core/protocol.js";
+import type { InstanceStatus } from "../core/types.js";
+import { windowStart } from "./tui-config.js";
+
+type CommandHint = { name: string; hint: string; hasArguments?: true };
+type CommandCompletion = { label: string; value: string; hint: string };
+
+const COMMANDS: CommandHint[] = [
+  { name: "logs", hint: "Open retained logs in your editor" },
+  { name: "tab", hint: "Switch to a named profile", hasArguments: true },
+  { name: "new", hint: "Create a profile", hasArguments: true },
+  { name: "start", hint: "Start the selected profile", hasArguments: true },
+  { name: "stop", hint: "Stop the selected instance" },
+  { name: "restart", hint: "Restart the selected running instance" },
+  { name: "backend", hint: "Open backend controls", hasArguments: true },
+  { name: "delete", hint: "Delete a stopped profile and its logs" },
+  { name: "retry-save", hint: "Retry the selected profile’s failed save" },
+  { name: "revert", hint: "Discard the selected profile’s failed edit" },
+  { name: "back", hint: "Return from help or backend controls" },
+  { name: "help", hint: "Show the command and navigation reference" },
+  { name: "q", hint: "Quit and leave instances running" },
+  { name: "q!", hint: "Discard failed edits and quit" },
+];
+
+const CONFIRM: CommandHint = {
+  name: "confirm",
+  hint: "Confirm the pending action",
+};
+
+const BACKEND_ACTIONS = [
+  { name: "databases", hint: "Toggle linked database details" },
+  { name: "restart", hint: "Restart the backend and preserve instances" },
+  { name: "kill", hint: "Force-kill only the backend" },
+  { name: "clean-stop", hint: "Stop all instances and the backend, then quit" },
+  {
+    name: "clear-cache",
+    hint: "Clear the selected profile’s shared build cache",
+  },
+];
+
+const PROFILE_MODES = [
+  { name: "git", hint: "Create a Git profile" },
+  { name: "docker", hint: "Create a Docker profile" },
+];
+
+const START_FLAGS = [
+  {
+    name: "--allow-pull-failure",
+    hint: "Continue starting if Git pull fails",
+    key: "allowPullFailure",
+  },
+  {
+    name: "--start-docker-daemon",
+    hint: "Start the Docker daemon if needed",
+    key: "startDockerDaemon",
+  },
+] as const;
+
+type StartOptions = Pick<
+  BackendPayload<"instance.start">,
+  (typeof START_FLAGS)[number]["key"]
+>;
+
+export function startOptions(args: string): StartOptions | null {
+  const options: StartOptions = {};
+  for (const word of args.trim().split(/\s+/u).filter(Boolean)) {
+    const flag = START_FLAGS.find(({ name }) => name === word);
+    if (!flag) return null;
+    options[flag.key] = true;
+  }
+  return options;
+}
+
+export function completeCommand(
+  input: string,
+  profiles: InstanceStatus[],
+  confirming: boolean,
+): CommandCompletion[] {
+  const [, word = "", args] =
+    /^(\S*)(?:\s+(.*))?$/u.exec(input.trimStart()) ?? [];
+  const verb = word.toLocaleLowerCase();
+  if (args === undefined) {
+    const commands = confirming ? [CONFIRM] : COMMANDS;
+    return matchingHints(commands, verb).map(
+      ({ name, hint, hasArguments }) => ({
+        label: `:${name}`,
+        value: hasArguments ? `${name} ` : name,
+        hint,
+      }),
+    );
+  }
+  if (confirming) return [];
+
+  switch (verb) {
+    case "backend":
+      return completeArgument(BACKEND_ACTIONS, args, "backend ");
+    case "new":
+      return completeArgument(PROFILE_MODES, args, "new ");
+    case "tab":
+      return completeArgument(
+        profiles.map(({ name, config, run }) => ({
+          name,
+          hint: `${run?.state ?? "stopped"} · localhost:${config.port}`,
+        })),
+        args,
+        "tab ",
+      );
+    case "start": {
+      const partial = /\S*$/u.exec(args)?.[0] ?? "";
+      const previous = args.slice(0, args.length - partial.length);
+      const used = startOptions(previous);
+      if (!used) return [];
+      return completeArgument(
+        START_FLAGS.filter(({ key }) => !used[key]),
+        partial,
+        `start ${previous}`,
+      );
+    }
+    default:
+      return [];
+  }
+}
+
+function completeArgument(
+  choices: readonly CommandHint[],
+  input: string,
+  prefix: string,
+): CommandCompletion[] {
+  return matchingHints(choices, input).map(({ name, hint }) => ({
+    label: name,
+    value: prefix + name,
+    hint,
+  }));
+}
+
+function matchingHints(
+  choices: readonly CommandHint[],
+  input: string,
+): CommandHint[] {
+  const filter = instanceNameKey(input);
+  const matches = choices.filter(({ name }) =>
+    instanceNameKey(name).startsWith(filter),
+  );
+  const exact = matches.findIndex(
+    ({ name }) => instanceNameKey(name) === filter,
+  );
+  if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+  return matches;
+}
+
+export function CommandCompletions({
+  completions,
+  selectedValue,
+  rows,
+}: {
+  completions: CommandCompletion[];
+  selectedValue: string | null;
+  rows: number;
+}): React.ReactElement | null {
+  if (!completions.length || rows <= 0) return null;
+  const selected = completions.findIndex(
+    ({ value }) => value === selectedValue,
+  );
+  const start = windowStart(completions.length, selected, rows);
+  return (
+    <Box
+      flexDirection="column"
+      flexShrink={0}
+      aria-role="listbox"
+      aria-label="Command completions"
+    >
+      {completions
+        .slice(start, start + rows)
+        .map(({ label, hint, value }, index) => {
+          const highlighted = start + index === selected;
+          return (
+            <Box
+              key={value}
+              height={1}
+              overflow="hidden"
+              aria-role="option"
+              aria-state={{ selected: highlighted }}
+            >
+              <Text wrap="truncate-end">
+                <Text
+                  bold={highlighted}
+                  color={highlighted ? "cyan" : undefined}
+                >
+                  {highlighted ? "› " : "  "}
+                  {label}
+                </Text>
+                <Text dimColor> · {hint}</Text>
+              </Text>
+            </Box>
+          );
+        })}
+      <Text wrap="truncate-end" dimColor>
+        ↑/↓ select · Enter run · Tab complete · Esc cancel
+      </Text>
+    </Box>
+  );
+}

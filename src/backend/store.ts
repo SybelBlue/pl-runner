@@ -97,10 +97,6 @@ function workerStateFile(runDir: string): string {
   return path.join(runDir, "worker-state.json");
 }
 
-export function eventLogFile(runDir: string): string {
-  return path.join(runDir, "events.jsonl");
-}
-
 export function workerRequestFile(runDir: string): string {
   return path.join(runDir, "request.json");
 }
@@ -346,7 +342,7 @@ function savedDatabaseIsolation(value: unknown): DatabaseIsolation {
     return migrateDatabaseIsolation(value);
   } catch {
     console.warn(
-      "prairielearn: warning: invalid saved isolated_database value; using off",
+      "prairielearn: warning: invalid saved isolated_database value; using main",
     );
     return "off";
   }

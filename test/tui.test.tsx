@@ -1,25 +1,25 @@
 import assert from "node:assert/strict";
-import os from "node:os";
 import test from "node:test";
 import React from "react";
 import { Box, renderToString } from "ink";
 import { render } from "ink-testing-library";
 import {
-  branchSuggestions,
   BackendView,
-  ConfigView,
-  DashboardMenu,
   LogLine,
   ProfileHeader,
-  StatusLine,
   canRestart,
-  configFields,
-  formatConfig,
   logColor,
-  relativeInstanceId,
   titlebarSequence,
   visibleLogEvents,
 } from "../src/cli/tui.tsx";
+import {
+  branchSuggestions,
+  ConfigView,
+  configFields,
+  displayProfileFieldValue,
+  RunConfigBar,
+  updateProfileField,
+} from "../src/cli/tui-config.tsx";
 import type {
   LaunchConfig,
   InstanceStatus,
@@ -80,41 +80,11 @@ test("renders the dashboard status summary", () => {
       },
     ],
   };
-  const view = render(<StatusLine status={status} selectedId="instance-a" />);
-  assert.match(view.lastFrame() ?? "", /Instance: running · run 12345678/);
-  const header = render(
-    <ProfileHeader instances={status.instances} selectedId="instance-a" />,
-  );
-  assert.match(
-    header.lastFrame() ?? "",
-    /1\/1 · alpha · localhost:3000 · running/,
-  );
-  assert.doesNotMatch(header.lastFrame() ?? "", /[<>]/);
-});
-
-test("renders the selected profile position and port", () => {
-  const instances = [
-    { id: "one", name: "main", config: gitConfig, run: null },
-    {
-      id: "two",
-      name: "feature",
-      config: { ...gitConfig, port: 3002 },
-      run: null,
-    },
-  ];
-  const view = render(<ProfileHeader instances={instances} selectedId="two" />);
+  const view = render(<ProfileHeader instance={status.instances[0]!} />);
   assert.match(
     view.lastFrame() ?? "",
-    /< 2\/2 > · feature · localhost:3002 · stopped/,
+    /alpha · running · localhost:3000 · run 12345678/,
   );
-  assert.equal(relativeInstanceId(instances, "one", -1), "two");
-  assert.equal(relativeInstanceId(instances, "two", 1), "one");
-});
-
-test("disables relative navigation when only one profile exists", () => {
-  const instances = [{ id: "one", name: "main", config: gitConfig, run: null }];
-  assert.equal(relativeInstanceId(instances, "one", -1), null);
-  assert.equal(relativeInstanceId(instances, "one", 1), null);
 });
 
 test("only enables restart while the instance is running", () => {
@@ -131,7 +101,7 @@ test("only enables restart while the instance is running", () => {
   }
 });
 
-test("exposes profile ports and optional Git database isolation", () => {
+test("exposes profile ports and displays the shared Git database as main", () => {
   assert.deepEqual(
     configFields(gitConfig)
       .slice(2, 4)
@@ -142,47 +112,15 @@ test("exposes profile ports and optional Git database isolation", () => {
     configFields(dockerConfig).some((field) => field.key === "port"),
     true,
   );
-  assert.deepEqual(
-    configFields(gitConfig).find((field) => field.key === "isolated_database"),
-    {
-      label: "Isolated database",
-      key: "isolated_database",
-      kind: "choice",
-      choices: ["off", "persistent", "ephemeral"],
-    },
+  const isolation = configFields(gitConfig).find(
+    (field) => field.key === "isolated_database",
   );
-});
-
-test("shows only dashboard actions valid for the lifecycle state", () => {
-  const view = render(<DashboardMenu state={undefined} />);
-  assert.match(view.lastFrame() ?? "", /s start/);
-  assert.match(view.lastFrame() ?? "", /c configure/);
-  assert.match(view.lastFrame() ?? "", /n new profile/);
-  assert.match(view.lastFrame() ?? "", /b backend/);
-  assert.match(view.lastFrame() ?? "", /⌫\/Del delete/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /←\/→ switch/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /x stop|r restart|End follow/);
-
-  view.rerender(<DashboardMenu state={undefined} profileCount={2} />);
-  assert.match(view.lastFrame() ?? "", /←\/→ switch/);
-
-  view.rerender(<DashboardMenu state="running" />);
-  assert.match(view.lastFrame() ?? "", /x stop/);
-  assert.match(view.lastFrame() ?? "", /c view config/);
-  assert.match(view.lastFrame() ?? "", /r restart/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /Del delete/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /s start|c configure/);
-
-  view.rerender(<DashboardMenu state="starting" />);
-  assert.match(view.lastFrame() ?? "", /x stop/);
-  assert.match(view.lastFrame() ?? "", /c view config/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /s start|r restart|c configure/);
-
-  view.rerender(
-    <DashboardMenu state={undefined} hasInstance={false} profileCount={0} />,
-  );
-  assert.match(view.lastFrame() ?? "", /n new profile/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /←\/→ switch/);
+  assert.ok(isolation);
+  assert.deepEqual(isolation.choices, ["main", "persistent", "ephemeral"]);
+  const draft = { name: "example", config: gitConfig };
+  assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
+  const isolated = updateProfileField(draft, isolation, "ephemeral");
+  assert.deepEqual(updateProfileField(isolated, isolation, "main"), draft);
 });
 
 test("shows backend recovery controls in a dedicated view", () => {
@@ -204,25 +142,19 @@ test("shows backend recovery controls in a dedicated view", () => {
   const frame = view.lastFrame() ?? "";
   assert.match(frame, /Backend controls/);
   assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
-  assert.match(frame, /k kill backend only/);
-  assert.match(frame, /x clean stop/);
-  assert.match(frame, /r restart/);
-  assert.match(frame, /d databases/);
+  assert.match(frame, /:backend kill/);
+  assert.match(frame, /:backend clean-stop/);
+  assert.match(frame, /:backend restart/);
+  assert.match(frame, /:backend databases/);
   assert.match(
     frame,
-    /leaves durable workers and PrairieLearn processes running/,
-  );
-  assert.match(frame, /stops all managed processes, then the backend/);
-  assert.match(frame, /manager\s+exits when the clean stop completes/);
-  assert.match(frame, /Backend restarted/);
-
-  view.rerender(
-    <BackendView connected={true} status={null} confirmCleanStop={true} />,
+    /leaves managed workers and PrairieLearn processes running/,
   );
   assert.match(
-    view.lastFrame() ?? "",
-    /Stop all managed instances and the backend\? x confirm · n\/Esc cancel/,
+    frame,
+    /stops all managed processes and the backend, then exits/,
   );
+  assert.match(frame, /Backend restarted/);
 });
 
 test("backend database details show run snapshots and refresh after reconnection", () => {
@@ -326,12 +258,7 @@ test("backend database details show run snapshots and refresh after reconnection
   assert.match(view.lastFrame() ?? "", /No profiles configured/);
 });
 
-test("removes the user-home prefix from titlebar configuration summaries", () => {
-  const home = os.homedir();
-  assert.equal(
-    formatConfig({ ...gitConfig, path: `${home}/Documents/PrairieLearn` }),
-    "git Documents/PrairieLearn @ main (:3000)",
-  );
+test("removes the user-home prefix from the titlebar", () => {
   assert.equal(
     titlebarSequence("/Users/example/Documents/PrairieLearn", "/Users/example"),
     "\u001B]0;Documents/PrairieLearn\u0007",
@@ -351,14 +278,10 @@ test("hides configuration diagnostics until their field is highlighted", () => {
         currentBranch: "main",
         localBranches: ["main", "feature"],
       }}
-      error={null}
     />,
   );
   const frame = view.lastFrame() ?? "";
-  assert.match(frame, /Configuration · git/);
-  assert.match(frame, /s switch to docker/);
-  assert.match(frame, /c confirm/);
-  assert.match(frame, /q\/Esc cancel/);
+  assert.match(frame, /Configuration · Enter edit/);
   assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
   assert.doesNotMatch(frame, /Network:/);
   assert.doesNotMatch(frame, /Dependencies:/);
@@ -381,7 +304,6 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
       fieldIndex={1}
       editing={null}
       hostInfo={hostInfo}
-      error={null}
     />,
   );
 
@@ -396,7 +318,6 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
       fieldIndex={4}
       editing={null}
       hostInfo={hostInfo}
-      error={null}
     />,
   );
   assert.match(
@@ -415,7 +336,6 @@ test("shows only the diagnostic relevant to the highlighted configuration field"
       fieldIndex={5}
       editing={null}
       hostInfo={hostInfo}
-      error={null}
     />,
   );
   assert.match(view.lastFrame() ?? "", /Network: online/);
@@ -440,7 +360,6 @@ test("shows Docker image details only while the image field is highlighted", () 
       fieldIndex={0}
       editing={null}
       hostInfo={hostInfo}
-      error={null}
     />,
   );
   assert.doesNotMatch(view.lastFrame() ?? "", /Images:/);
@@ -452,45 +371,36 @@ test("shows Docker image details only while the image field is highlighted", () 
       fieldIndex={1}
       editing={null}
       hostInfo={hostInfo}
-      error={null}
     />,
   );
   assert.match(view.lastFrame() ?? "", /Images: us-prod-live \(2026-10-26\)/);
 });
 
-test("configuration mode control names git as the target from Docker mode", () => {
-  const view = render(
-    <ConfigView
-      draft={dockerConfig}
-      fields={configFields(dockerConfig)}
-      fieldIndex={0}
-      editing={null}
-      hostInfo={null}
-      error={null}
-    />,
+test("summarizes an active run on one line and prioritizes database isolation", () => {
+  assert.equal(
+    renderToString(
+      <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
+      { columns: 80 },
+    ),
+    "db main · git main · ✓ local only",
   );
-
-  assert.match(view.lastFrame() ?? "", /s switch to git/);
-});
-
-test("shows active-run configuration as view-only", () => {
-  const view = render(
-    <ConfigView
-      draft={gitConfig}
-      fields={configFields(gitConfig)}
-      fieldIndex={0}
-      editing={null}
-      hostInfo={null}
-      error={null}
-      readOnly
-    />,
+  const longBranch = {
+    ...gitConfig,
+    branch: "a-branch-name-that-is-too-long-for-the-config-bar",
+    isolated_database: "persistent" as const,
+  };
+  const narrow = renderToString(<RunConfigBar config={longBranch} />, {
+    columns: 32,
+  });
+  assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
+  assert.equal(
+    renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
+    "db main · ⊙ git · ✓ local only",
   );
-  const frame = view.lastFrame() ?? "";
-
-  assert.match(frame, /Stop current run to modify config/);
-  assert.match(frame, /↑\/↓ select · any other key back/);
-  assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
-  assert.doesNotMatch(frame, /switch to docker|edit\/toggle|c confirm/);
+  assert.equal(
+    renderToString(<RunConfigBar config={dockerConfig} />),
+    "docker",
+  );
 });
 
 test("offers repository branches while editing the branch field", () => {
@@ -500,13 +410,12 @@ test("offers repository branches while editing the branch field", () => {
       draft={{ ...gitConfig, branch: null }}
       fields={fields}
       fieldIndex={1}
-      editing={{ key: "branch", value: "feat", suggestionIndex: 0 }}
+      editing={{ key: "branch", value: "feat", suggestionValue: null }}
       hostInfo={{
         currentBranch: "main",
         localBranches: ["main", "feature/local"],
         remoteBranches: ["feature/remote"],
       }}
-      error={null}
     />,
   );
   const frame = view.lastFrame() ?? "";
@@ -521,7 +430,11 @@ test("offers directory autocomplete while editing path fields", () => {
       draft={gitConfig}
       fields={configFields(gitConfig)}
       fieldIndex={0}
-      editing={{ key: "path", value: "/Users/example/Doc", suggestionIndex: 0 }}
+      editing={{
+        key: "path",
+        value: "/Users/example/Doc",
+        suggestionValue: "/Users/example/Documents",
+      }}
       hostInfo={null}
       directorySuggestions={[
         {
@@ -531,7 +444,6 @@ test("offers directory autocomplete while editing path fields", () => {
         },
         { label: "Docker", value: "/Users/example/Docker", hint: "directory" },
       ]}
-      error={null}
     />,
   );
   const frame = view.lastFrame() ?? "";
@@ -545,9 +457,12 @@ test("shows directory autocomplete progress and empty results", () => {
     draft: gitConfig,
     fields: configFields(gitConfig),
     fieldIndex: 0,
-    editing: { key: "path", value: "/Users/example/Doc", suggestionIndex: 0 },
+    editing: {
+      key: "path",
+      value: "/Users/example/Doc",
+      suggestionValue: null,
+    },
     hostInfo: null,
-    error: null,
   };
   const view = render(<ConfigView {...props} directorySuggestionsLoading />);
   assert.match(view.lastFrame() ?? "", /Loading directories…/);
