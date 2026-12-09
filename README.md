@@ -41,7 +41,7 @@ Each profile has a tab with its configuration and live log tail. Click a tab or 
 - `:start`, `:stop`, and `:restart` control the selected instance. `:delete` removes a stopped profile and its logs after `:confirm`.
 - If autosave fails, correct the field, use `:retry-save`, or use `:revert` to discard the attempted change.
 - `:backend` opens the backend controls. Its subcommands are `databases`, `restart`, `kill`, `clean-stop`, and `clear-cache`. Use `:confirm` for a clean stop or cache clear, and `:back` to return to the profiles.
-- `:help` lists commands. `:q` exits while leaving managed instances running. `:q!` discards any failed local edits and exits.
+- `:help` lists commands. Use `:q`, Ctrl+C, or Esc from the main view to exit while leaving managed instances running. Esc dismisses an open prompt, field edit, confirmation, or help. `:q!` discards any failed local edits and exits.
 
 Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). State schema v4 migrates v3 profiles in place at the historical `state-v3.json` path, so older builds reject v4 before reading the migrated isolation setting. It also migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Previous boolean isolation settings migrate from `false` to `main` mode and `true` to `persistent`. Saved profiles and JSON output encode `main` as `off` for compatibility. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile does not delete its persistent PostgreSQL database.
 

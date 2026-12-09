@@ -571,6 +571,15 @@ export function App(): React.ReactElement {
     }
   };
 
+  const quit = (discardFailed = false) => {
+    try {
+      checkCanClose(discardFailed ? "discard" : "quit");
+      exit();
+    } catch (error) {
+      setNotice(message(error));
+    }
+  };
+
   const executeCommand = async (input: string) => {
     const match = /^(\S+)(?:\s+(.*))?$/u.exec(input.trim());
     if (!match) return;
@@ -613,8 +622,7 @@ export function App(): React.ReactElement {
         return;
       }
       if ((verb === "q" || verb === "q!") && !args) {
-        checkCanClose(verb === "q!" ? "discard" : "quit");
-        exit();
+        quit(verb === "q!");
         return;
       }
       if (verb === "help" && !args) {
@@ -796,6 +804,11 @@ export function App(): React.ReactElement {
   useInput((rawInput, key) => {
     if (editorBusy) return;
     const input = stripMouseReports(rawInput);
+    if (key.ctrl && input === "c") {
+      setConfirmation(null);
+      quit();
+      return;
+    }
     const entered = commandInput.current;
     if (entered !== null) {
       if (key.escape) updatePrompt(null);
@@ -914,8 +927,9 @@ export function App(): React.ReactElement {
       }
       return;
     }
-    if (key.escape && showHelp) {
-      setShowHelp(false);
+    if (key.escape) {
+      if (showHelp) setShowHelp(false);
+      else quit();
       return;
     }
     if ((key.leftArrow || key.rightArrow) && !backendBusy) {
@@ -1275,6 +1289,7 @@ function CommandHelp(): React.ReactElement {
       <Text dimColor>: shows completions · ↑/↓ select · Enter run</Text>
       <Text dimColor>←/→ tabs · ↑/↓ fields · Enter edit · Esc cancel edit</Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
+      <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>
     </Box>
   );
 }
