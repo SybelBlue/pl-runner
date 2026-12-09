@@ -385,10 +385,11 @@ export function App(): React.ReactElement {
       showingProfiles &&
       workspace.hasMeasured &&
       logPane.hasMeasured &&
+      logWindow.hasMeasured &&
       mouseEventIsInside(event, {
-        ...logPane,
-        left: workspace.left + logPane.left,
-        top: workspace.top + logPane.top,
+        ...logWindow,
+        left: workspace.left + logPane.left + logWindow.left,
+        top: workspace.top + logPane.top + logWindow.top,
       })
     ) {
       scrollLogs(event.direction === "up" ? 1 : -1);
@@ -1007,19 +1008,22 @@ export function App(): React.ReactElement {
               minHeight={0}
               overflow="hidden"
             >
-              <Text wrap="truncate-end">
-                <Text bold color="cyan">
-                  Live logs
+              <Box height={1} flexShrink={0} overflow="hidden">
+                <Text wrap="truncate-end">
+                  <Text bold color="cyan">
+                    Live logs
+                  </Text>
+                  <Text dimColor>
+                    {" "}
+                    · {offset === 0 ? "Following" : "Paused · End to follow"}
+                  </Text>
                 </Text>
-                <Text dimColor>
-                  {" "}
-                  · {offset === 0 ? "Following" : "Paused · End to follow"}
-                </Text>
-              </Text>
+              </Box>
               <Box
                 ref={logWindowRef}
                 flexDirection="column"
                 flexGrow={1}
+                flexBasis={0}
                 minHeight={0}
                 overflow="hidden"
                 contentOffsetY={Math.max(0, logContent.height - logRows)}
@@ -1158,8 +1162,17 @@ function ProfileTabs({
         const selected = index + tabs.start === selectedIndex;
         const state = saves[instance.id]?.state;
         return (
-          <Box key={instance.id} width={tabs.width} flexShrink={0} paddingX={1}>
-            {selected ? <Text color="cyan">[</Text> : null}
+          <Box
+            key={instance.id}
+            width={tabs.width}
+            flexShrink={0}
+            paddingLeft={1}
+          >
+            {selected ? (
+              <Box flexShrink={0}>
+                <Text color="cyan">[</Text>
+              </Box>
+            ) : null}
             <Text
               bold={selected}
               color={selected ? "cyan" : undefined}
@@ -1167,10 +1180,16 @@ function ProfileTabs({
             >
               {instance.name}
             </Text>
-            {state ? (
-              <Text color="yellow">{state === "saving" ? "…" : "!"}</Text>
+            {selected || state ? (
+              <Box flexShrink={0}>
+                <Text color="cyan">
+                  {state ? (
+                    <Text color="yellow">{state === "saving" ? "…" : "!"}</Text>
+                  ) : null}
+                  {selected ? "]" : null}
+                </Text>
+              </Box>
             ) : null}
-            {selected ? <Text color="cyan">]</Text> : null}
           </Box>
         );
       })}
