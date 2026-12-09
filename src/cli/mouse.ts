@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useStdin, useStdout } from "ink";
 
-const enableMouseTracking = "\u001B[?1000h\u001B[?1006h";
-const disableMouseTracking = "\u001B[?1006l\u001B[?1000l";
+const enableMouseTracking = "\u001B[?1006h\u001B[?1000h";
+const disableMouseTracking = "\u001B[?1000l\u001B[?1006l";
 const sgrMousePattern = /\u001B\[<(\d+);(\d+);(\d+)([Mm])/gu;
 
 export function stripMouseReports(input: string): string {
@@ -82,7 +82,6 @@ export function mouseEventIsInside(
 
 export function useMouse(
   onMouse: (event: MouseEvent) => void,
-  enabled: boolean,
 ): (callback: () => Promise<void>) => Promise<void> {
   const { stdin } = useStdin();
   const { stdout } = useStdout();
@@ -93,7 +92,7 @@ export function useMouse(
   useEffect(() => {
     const inputIsTty = "isTTY" in stdin && Boolean(stdin.isTTY);
     const outputIsTty = "isTTY" in stdout && Boolean(stdout.isTTY);
-    if (!enabled || !inputIsTty || !outputIsTty) return;
+    if (!inputIsTty || !outputIsTty) return;
 
     const parser = createMouseParser();
     const handleData = (chunk: unknown) => {
@@ -120,7 +119,7 @@ export function useMouse(
       setTracking.current = null;
       track(false);
     };
-  }, [enabled, stdin, stdout]);
+  }, [stdin, stdout]);
 
   return async (callback) => {
     const track = setTracking.current;

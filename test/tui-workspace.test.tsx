@@ -89,6 +89,7 @@ test(
     let saveCount = 0;
     let rejectSave = false;
     const mutations: string[] = [];
+    const starts: unknown[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -171,6 +172,7 @@ test(
           reply({ deletedId: payload.instanceId });
         } else if (type === "instance.start") {
           mutations.push(type);
+          starts.push(payload);
           reply(null);
         } else reply(null);
       });
@@ -217,8 +219,10 @@ test(
       assert.match(tabStrip(), /\[alpha\].*beta.*gamma.*delta.*epsilon.*›/);
 
       key(":");
-      await waitFor(/› :logs · Open retained logs in your editor/);
+      await waitFor(/:logs · Open retained logs in your editor/);
       key("back[<65;80;20Mend ");
+      await waitFor(/databases · Toggle linked database details/);
+      key("\u001b[B");
       await waitFor(/› databases · Toggle linked database details/);
       key("\u001b[B");
       await waitFor(/› restart · Restart the backend and preserve instances/);
@@ -229,10 +233,12 @@ test(
       await waitFor(/:logs open in editor/);
 
       key(":ta");
-      await waitFor(/› :tab · Switch to a named profile/);
+      await waitFor(/:tab · Switch to a named profile/);
       key("\t");
       await waitFor(/:tab █/);
       key("feature");
+      await waitFor(/feature alternate · stopped/);
+      key("\u001b[B");
       await waitFor(/› feature alternate · stopped/);
       key("\u001b[B");
       await waitFor(
@@ -311,13 +317,25 @@ test(
       key("\u001b[B");
       await waitFor(/› Branch\/ref/);
       key("\r");
-      await waitFor(/› Current branch \(main\) · current/);
+      await waitFor(/Current branch \(main\) · current/);
       key("\r");
       await waitFor(/Branch\/ref \(blank=current\): main$/m);
       assert.equal(saveCount, beforeBranch);
       assert.equal(
         (status.instances[0]?.config as GitLaunchConfig).branch,
         "main",
+      );
+      key("\r");
+      await waitFor(/Current branch \(main\) · current/);
+      key("\u001b[B");
+      await waitFor(/› Current branch \(main\) · current/);
+      key("\r");
+      await waitFor(
+        () => saveCount === beforeBranch + 1 && !/█|Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).branch,
+        null,
       );
       key("\u001b[A".repeat(3));
       await waitFor(/› Profile name: alpha-edited/);
@@ -338,11 +356,28 @@ test(
       command("retry-save");
       await waitFor(/alpha-edited-retry · stopped/);
 
+      key(":st");
+      await waitFor(/:start · Start the selected profile/);
+      key("\t");
+      await waitFor(/:start █/);
+      await waitFor(
+        /--allow-pull-failure · Continue starting if Git pull fails/,
+      );
+      key("\r");
+      await waitFor(() => starts.length === 1);
+      assert.deepEqual(starts, [{ instanceId: "0" }]);
+
       command("new docker");
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
       command("delete");
       await waitFor(/Delete “server-1”/);
+      key(":");
+      await waitFor(/:confirm · Confirm the pending action/);
+      key("\r");
+      await waitFor(
+        () => /Delete “server-1”/.test(frame()) && !frame().includes("█"),
+      );
       assert.doesNotMatch(mutations.join(), /instance.delete/);
       command("confirm");
       await waitFor(/alpha-edited-retry · stopped/);

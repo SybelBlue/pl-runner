@@ -19,7 +19,7 @@ type ConfigField = {
 export type EditingField = {
   key: string;
   value: string;
-  suggestionIndex: number;
+  suggestionValue: string | null;
 };
 
 type BranchSuggestion = {
@@ -124,9 +124,8 @@ export function ConfigView({
       : editingDirectory
         ? directorySuggestions
         : [];
-  const suggestionIndex = Math.min(
-    editing?.suggestionIndex ?? 0,
-    suggestions.length - 1,
+  const suggestionIndex = suggestions.findIndex(
+    ({ value }) => value === editing?.suggestionValue,
   );
   const suggestionRows = Math.max(1, rows - 3);
   const suggestionStart = windowStart(

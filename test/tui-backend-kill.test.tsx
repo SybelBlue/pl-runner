@@ -50,6 +50,7 @@ test(
       await waitUntil(/Backend killed/);
       await new Promise((resolve) => setTimeout(resolve, 1100));
       assert.match(view.lastFrame() ?? "", /Backend killed/);
+      assert.match(view.lastFrame() ?? "", /^State: not connected$/m);
       assert.doesNotMatch(
         view.lastFrame() ?? "",
         /pl-runner backend is not running/,

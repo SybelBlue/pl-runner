@@ -82,7 +82,7 @@ type ProfileEditor = EditingField & {
   mode: LaunchConfig["mode"];
 };
 
-type CommandPrompt = { text: string; selectedIndex: number };
+type CommandPrompt = { text: string; selectedValue: string | null };
 type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
@@ -371,14 +371,14 @@ export function App(): React.ReactElement {
     });
   };
 
-  const mouseEnabled =
+  const mouseNavigationEnabled =
     prompt === null &&
     !fieldEditor &&
     !confirmation &&
     !editorBusy &&
     !backendBusy;
   const withMousePaused = useMouse((event) => {
-    if (!mouseEnabled) return;
+    if (!mouseNavigationEnabled) return;
     if (
       event.type === "click" &&
       tabBar.hasMeasured &&
@@ -409,7 +409,7 @@ export function App(): React.ReactElement {
     ) {
       scrollLogs(event.direction === "up" ? 1 : -1);
     }
-  }, mouseEnabled);
+  });
 
   const updateSave = (id: string, next?: ProfileSave) => {
     setSaves((current) => {
@@ -762,15 +762,18 @@ export function App(): React.ReactElement {
     }
   };
 
-  const updatePrompt = (text: string | null, selectedIndex = 0) => {
-    const next = text === null ? null : { text, selectedIndex };
+  const updatePrompt = (
+    text: string | null,
+    selectedValue: string | null = null,
+  ) => {
+    const next = text === null ? null : { text, selectedValue };
     commandInput.current = next;
     setPrompt(next);
   };
 
   const editValue = (value: string) => {
     setEditing(
-      (current) => current && { ...current, value, suggestionIndex: 0 },
+      (current) => current && { ...current, value, suggestionValue: null },
     );
     setNotice(null);
   };
@@ -801,18 +804,20 @@ export function App(): React.ReactElement {
           commandRows > 0
             ? completeCommand(entered.text, instances, Boolean(confirmation))
             : [];
-        const index = Math.min(entered.selectedIndex, choices.length - 1);
+        const index = choices.findIndex(
+          ({ value }) => value === entered.selectedValue,
+        );
         const choice = choices[index];
         if (key.return) {
           updatePrompt(null);
           void executeCommand(choice?.value ?? entered.text);
-        } else if (choice) {
-          if (key.tab) updatePrompt(choice.value);
+        } else if (choices.length) {
+          if (key.tab) updatePrompt((choice ?? choices[0]!).value);
           else {
             const direction = key.upArrow ? -1 : 1;
             updatePrompt(
               entered.text,
-              (index + direction + choices.length) % choices.length,
+              choices[moveSuggestion(index, choices.length, direction)]!.value,
             );
           }
         }
@@ -829,11 +834,14 @@ export function App(): React.ReactElement {
         field.key === "branch"
           ? branchSuggestions(hostInfo, fieldEditor.value)
           : (directoryMatches?.suggestions ?? []);
+      const suggestion = suggestions.find(
+        ({ value }) => value === fieldEditor.suggestionValue,
+      );
       if (key.escape) {
         setEditing(null);
         setNotice(null);
       } else if (key.return) {
-        const value = fieldEditor.value;
+        const value = suggestion?.value ?? fieldEditor.value;
         if (
           field.key === "port" &&
           (!/^\d+$/u.test(value) || Number(value) < 1 || Number(value) > 65_535)
@@ -856,11 +864,8 @@ export function App(): React.ReactElement {
             updateProfileField(draft, field, value),
           );
       } else if (key.tab && suggestions.length) {
-        const suggestion =
-          suggestions[
-            Math.min(fieldEditor.suggestionIndex, suggestions.length - 1)
-          ]!;
-        editValue(editingDirectory ? `${suggestion.value}/` : suggestion.value);
+        const value = (suggestion ?? suggestions[0]!).value;
+        editValue(editingDirectory ? `${value}/` : value);
       } else if (
         key.upArrow ||
         key.downArrow ||
@@ -875,17 +880,19 @@ export function App(): React.ReactElement {
             choices[(index + direction + choices.length) % choices.length]!,
           );
         } else if (suggestions.length) {
-          setEditing(
-            (current) =>
-              current && {
-                ...current,
-                suggestionIndex:
-                  (Math.min(current.suggestionIndex, suggestions.length - 1) +
-                    direction +
-                    suggestions.length) %
-                  suggestions.length,
-              },
-          );
+          setEditing((current) => {
+            if (!current) return current;
+            const index = suggestions.findIndex(
+              ({ value }) => value === current.suggestionValue,
+            );
+            return {
+              ...current,
+              suggestionValue:
+                suggestions[
+                  moveSuggestion(index, suggestions.length, direction)
+                ]!.value,
+            };
+          });
         }
       } else if (!choices) {
         if (key.backspace || key.delete)
@@ -951,7 +958,7 @@ export function App(): React.ReactElement {
         mode: draft.config.mode,
         key: field.key,
         value: displayProfileFieldValue(draft, field.key),
-        suggestionIndex: 0,
+        suggestionValue: null,
       });
     }
   });
@@ -1111,7 +1118,7 @@ export function App(): React.ReactElement {
             instances,
             Boolean(confirmation),
           )}
-          selectedIndex={prompt.selectedIndex}
+          selectedValue={prompt.selectedValue}
           rows={commandRows}
         />
       ) : null}
@@ -1136,6 +1143,15 @@ export function App(): React.ReactElement {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function moveSuggestion(
+  index: number,
+  length: number,
+  direction: -1 | 1,
+): number {
+  if (index < 0) return direction < 0 ? length - 1 : 0;
+  return (index + direction + length) % length;
 }
 
 function actionErrorMessage(error: {
@@ -1293,7 +1309,7 @@ export function BackendView({
       </Text>
       <Text>
         State: {connected ? "connected" : "not connected"}
-        {status
+        {connected && status
           ? ` · pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`
           : ""}
       </Text>

@@ -431,7 +431,7 @@ test("offers repository branches while editing the branch field", () => {
       draft={{ ...gitConfig, branch: null }}
       fields={fields}
       fieldIndex={1}
-      editing={{ key: "branch", value: "feat", suggestionIndex: 0 }}
+      editing={{ key: "branch", value: "feat", suggestionValue: null }}
       hostInfo={{
         currentBranch: "main",
         localBranches: ["main", "feature/local"],
@@ -451,7 +451,11 @@ test("offers directory autocomplete while editing path fields", () => {
       draft={gitConfig}
       fields={configFields(gitConfig)}
       fieldIndex={0}
-      editing={{ key: "path", value: "/Users/example/Doc", suggestionIndex: 0 }}
+      editing={{
+        key: "path",
+        value: "/Users/example/Doc",
+        suggestionValue: "/Users/example/Documents",
+      }}
       hostInfo={null}
       directorySuggestions={[
         {
@@ -474,7 +478,11 @@ test("shows directory autocomplete progress and empty results", () => {
     draft: gitConfig,
     fields: configFields(gitConfig),
     fieldIndex: 0,
-    editing: { key: "path", value: "/Users/example/Doc", suggestionIndex: 0 },
+    editing: {
+      key: "path",
+      value: "/Users/example/Doc",
+      suggestionValue: null,
+    },
     hostInfo: null,
   };
   const view = render(<ConfigView {...props} directorySuggestionsLoading />);

@@ -153,15 +153,17 @@ function matchingHints(
 
 export function CommandCompletions({
   completions,
-  selectedIndex,
+  selectedValue,
   rows,
 }: {
   completions: CommandCompletion[];
-  selectedIndex: number;
+  selectedValue: string | null;
   rows: number;
 }): React.ReactElement | null {
   if (!completions.length || rows <= 0) return null;
-  const selected = Math.min(selectedIndex, completions.length - 1);
+  const selected = completions.findIndex(
+    ({ value }) => value === selectedValue,
+  );
   const start = windowStart(completions.length, selected, rows);
   return (
     <Box
