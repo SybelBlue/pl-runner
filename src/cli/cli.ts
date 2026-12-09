@@ -63,7 +63,7 @@ export type Parsed = {
   follow: boolean;
   tail: number;
   stream: "all" | "stdout" | "stderr";
-  backendAction: "status" | "databases" | "stop";
+  backendAction: "status" | "databases" | "clear-cache" | "stop";
   help: boolean;
   version: boolean;
 };
@@ -238,7 +238,12 @@ export function parseArgs(argv: string[]): Parsed {
         parsed.stream = requireStream(requireValue(arg, args));
       else throw new Error(`unknown logs option: ${arg}`);
     } else if (parsed.command === "backend") {
-      if (arg === "status" || arg === "databases" || arg === "stop")
+      if (
+        arg === "status" ||
+        arg === "databases" ||
+        arg === "clear-cache" ||
+        arg === "stop"
+      )
         parsed.backendAction = arg;
       else throw new Error(`unknown backend action: ${arg}`);
     } else if (parsed.command === "start" || parsed.command === "restart") {
@@ -491,6 +496,23 @@ async function printLogs(parsed: Parsed): Promise<number> {
 }
 
 async function backendCommand(parsed: Parsed): Promise<number> {
+  if (parsed.backendAction === "clear-cache") {
+    const instanceId = parsed.instance
+      ? resolveInstance(
+          await requestBackend("status.get", {}),
+          parsed.instance,
+          () => true,
+          "clear the build cache for",
+        ).id
+      : undefined;
+    const result = await requestBackend("backend.clearCache", { instanceId });
+    console.log(
+      parsed.json
+        ? JSON.stringify(result)
+        : `Cleared shared build cache at ${result.path}`,
+    );
+    return 0;
+  }
   const running = await backendIsRunning();
   if (
     parsed.backendAction === "status" ||
@@ -704,7 +726,7 @@ Commands:
   stop        Stop an instance
   restart     Restart an active or failed instance
   logs        Print or follow an instance's lifecycle logs
-  backend     Inspect or stop the supervisor (status|databases|stop)
+  backend     Manage the supervisor (status|databases|clear-cache|stop)
   help        Show this help message
   version     Show the installed version
 

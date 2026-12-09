@@ -4,7 +4,7 @@ import net from "node:net";
 import { spawn } from "node:child_process";
 import { nodeEntrypoint } from "../system/entrypoint.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
-import { runCommand } from "../system/process.js";
+import { processExists, runCommand } from "../system/process.js";
 import {
   isActive,
   RUN_STOP_TIMEOUT_MS,
@@ -383,7 +383,7 @@ async function checkCompatibility(
   }
   const version = await probeProtocol(socket);
   if (version === PROTOCOL_VERSION) return;
-  if (version !== 1 && version !== 2 && version !== 3) {
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
     throw new RemoteError(
       "PROTOCOL_MISMATCH",
       `unsupported backend protocol: ${version}`,
@@ -439,7 +439,7 @@ function probeProtocol(socket: net.Socket): Promise<number> {
 
 function sendLegacyShutdown(
   socket: net.Socket,
-  protocol: 1 | 2 | 3,
+  protocol: 1 | 2 | 3 | 4,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const id = randomUUID();
@@ -565,15 +565,6 @@ function signalProcess(pid: number, signal: NodeJS.Signals): void {
     process.kill(pid, signal);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-}
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

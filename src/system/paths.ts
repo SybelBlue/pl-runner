@@ -7,6 +7,7 @@ import { expandHome } from "./path.js";
 export type RuntimePaths = {
   stateDir: string;
   runsDir: string;
+  worktreesDir: string;
   stateFile: string;
   previousStateFile: string;
   backendSocket: string;
@@ -47,6 +48,7 @@ export function runtimePaths(
   return {
     stateDir,
     runsDir: path.join(stateDir, "runs"),
+    worktreesDir: path.join(stateDir, "worktrees"),
     // Keep the historical path so older builds see schema v4 and refuse it.
     stateFile: path.join(stateDir, "state-v3.json"),
     previousStateFile: path.join(stateDir, "state-v2.json"),

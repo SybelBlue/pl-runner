@@ -370,7 +370,11 @@ exit 0
               instanceId: "instance-a",
               runId: `branch-run-${dropStatus}`,
               runDir,
-              env: { ...process.env, DROP_STATUS: dropStatus },
+              env: {
+                ...process.env,
+                DROP_STATUS: dropStatus,
+                PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+              },
             },
           ),
           0,
@@ -382,7 +386,10 @@ exit 0
         const [launchPath, stableTarget] = (await fs.readFile(marker, "utf8"))
           .trim()
           .split("\n");
-        assert.notEqual(launchPath, project);
+        assert.equal(
+          path.dirname(launchPath!),
+          path.join(directory, "state", "worktrees"),
+        );
         assert.equal(stableTarget, path.join(project, "s3rver"));
         assert.equal((await fs.stat(stableTarget)).isDirectory(), true);
         await assert.rejects(fs.access(launchPath));

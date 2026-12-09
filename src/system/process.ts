@@ -10,6 +10,15 @@ type RunCommandOptions = {
   timeoutMs?: number;
 };
 
+export function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export function runCommand(
   command: string,
   args: string[] = [],

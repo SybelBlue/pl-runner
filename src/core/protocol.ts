@@ -9,7 +9,7 @@ import type {
   SupervisorStatus,
 } from "./types.js";
 
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 export const WORKER_PROTOCOL_VERSION = 1;
 
 export const instanceNameSchema = z.string().trim().min(1).max(64);
@@ -70,6 +70,10 @@ export type BackendOperationMap = {
   "backend.status": {
     payload: Record<string, never>;
     result: SupervisorStatus;
+  };
+  "backend.clearCache": {
+    payload: { instanceId?: string };
+    result: { cleared: true; path: string };
   };
   "instance.get": { payload: { instanceId: string }; result: InstanceStatus };
   "instance.create": {
@@ -148,6 +152,7 @@ const backendPayloadSchemas = {
   hello: emptyPayloadSchema,
   "status.get": emptyPayloadSchema,
   "backend.status": emptyPayloadSchema,
+  "backend.clearCache": z.object({ instanceId: instanceIdSchema.optional() }),
   "instance.get": z.object({ instanceId: instanceIdSchema }),
   "instance.create": z.object({
     name: instanceNameSchema,

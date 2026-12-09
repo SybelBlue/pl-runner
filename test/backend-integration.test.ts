@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile as execFileCallback } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { runBackend } from "../src/backend/backend.ts";
 import { runtimePaths } from "../src/system/paths.ts";
 import { loadWorkerState } from "../src/backend/store.ts";
@@ -18,6 +20,8 @@ import type {
   RunRecord,
   SupervisorStatus,
 } from "../src/core/types.ts";
+
+const execFile = promisify(execFileCallback);
 
 test(
   "supervisor manages and recovers multiple workers independently",
@@ -437,6 +441,143 @@ exit 0
         }
         await request(socketPath, "backend.shutdown").catch(() => undefined);
         await backend.catch(() => undefined);
+      }
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "clears the shared Turbo cache through a linked checkout after its runs stop",
+  { timeout: 40_000 },
+  async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), "pl-cache-test-"),
+    );
+    const project = path.join(directory, "project");
+    const linked = path.join(directory, "linked checkout");
+    const bin = path.join(directory, "bin");
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      TURBO_CACHE_DIR: undefined,
+      PRAIRIELEARN_RUNTIME_DIR: path.join(directory, "runtime"),
+      PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+      PRAIRIELEARN_PREVIOUS_CONFIG_FILE: path.join(directory, "missing.yaml"),
+    };
+    const paths = runtimePaths(env);
+    const socket = paths.backendSocket;
+    let backend: Promise<void> | undefined;
+    let running: InstanceStatus | undefined;
+    try {
+      await Promise.all([fs.mkdir(project), fs.mkdir(bin)]);
+      const git = (args: string[]) => execFile("git", args, { cwd: project });
+      await git(["init", "-b", "main"]);
+      await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
+      await git(["add", "Makefile"]);
+      await git([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "initial",
+      ]);
+      await git(["worktree", "add", "-b", "feature", linked]);
+
+      const scripts = {
+        pnpm: "#!/bin/sh\nexit 0\n",
+        uv: "#!/bin/sh\nexit 0\n",
+        "redis-cli":
+          '#!/bin/sh\ncase "$1" in INFO) echo rdb_last_bgsave_status:ok ;; SET) echo OK ;; DEL) echo 1 ;; esac\n',
+        make: '#!/bin/sh\nif [ "$3" = "dev" ]; then\n  trap "exit 0" INT TERM\n  while true; do sleep 1; done\nfi\nexit 0\n',
+      };
+      await Promise.all(
+        Object.entries(scripts).map(([name, script]) =>
+          fs.writeFile(path.join(bin, name), script, { mode: 0o755 }),
+        ),
+      );
+      const cache = path.join(await fs.realpath(project), ".turbo", "cache");
+      const cachedArtifact = path.join(cache, "artifact");
+      const retainedFile = path.join(cache, "..", "config.json");
+      await fs.mkdir(cache, { recursive: true });
+      await fs.writeFile(cachedArtifact, "cached build");
+      await fs.writeFile(retainedFile, "{}");
+
+      backend = runBackend(env);
+      await waitForSocket(socket);
+      const [firstPort, secondPort] = await availablePorts(2);
+      const config = {
+        mode: "git",
+        path: project,
+        branch: "main",
+        local_only: true,
+        no_watch_upstream: true,
+        force_rebuild: false,
+        quiet: true,
+      };
+      running = await request<InstanceStatus>(socket, "instance.create", {
+        name: "running",
+        config: { ...config, port: firstPort },
+      });
+      const target = await request<InstanceStatus>(socket, "instance.create", {
+        name: "linked",
+        config: { ...config, path: linked, branch: null, port: secondPort },
+      });
+      const run = await request<RunRecord>(socket, "instance.start", {
+        instanceId: running.id,
+      });
+      await waitForState(socket, running.id, run.runId, "running");
+      assert.equal((await fs.readdir(paths.worktreesDir)).length, 1);
+      await assert.rejects(
+        request(socket, "backend.clearCache", { instanceId: target.id }),
+        /ACTIVE_INSTANCE_CONFLICT.*running/,
+      );
+      assert.equal(await fs.readFile(cachedArtifact, "utf8"), "cached build");
+
+      await request(socket, "instance.stop", { instanceId: running.id });
+      await waitForState(socket, running.id, run.runId, "stopped");
+      assert.deepEqual(await fs.readdir(paths.worktreesDir), []);
+      assert.equal(await fs.readFile(cachedArtifact, "utf8"), "cached build");
+
+      const { stdout } = await execFile(
+        process.execPath,
+        [
+          path.resolve("dist/entrypoints/index.js"),
+          "backend",
+          "clear-cache",
+          "--instance",
+          "linked",
+          "--json",
+        ],
+        { env },
+      );
+      assert.deepEqual(JSON.parse(stdout), { cleared: true, path: cache });
+      await assert.rejects(fs.access(cache), { code: "ENOENT" });
+      assert.equal(await fs.readFile(retainedFile, "utf8"), "{}");
+      assert.deepEqual(await request(socket, "backend.clearCache"), {
+        cleared: true,
+        path: cache,
+      });
+    } finally {
+      if (backend) {
+        if (running) {
+          const record = await request<RunRecord | null>(
+            socket,
+            "instance.stop",
+            { instanceId: running.id },
+          ).catch(() => null);
+          if (record)
+            await waitForState(
+              socket,
+              running.id,
+              record.runId,
+              "stopped",
+            ).catch(() => undefined);
+        }
+        await request(socket, "backend.shutdown").catch(() => undefined);
+        await backend;
       }
       await fs.rm(directory, { recursive: true, force: true });
     }

@@ -59,6 +59,17 @@ export async function repoRoot(cwd: string): Promise<string> {
   return result.stdout.trim();
 }
 
+export async function mainWorktreePath(cwd: string): Promise<string> {
+  const result = await git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+  const [entry, kind] = result.stdout.split("\0", 2);
+  const root = entry?.startsWith("worktree ") ? entry.slice(9) : "";
+  if (result.status !== 0 || !path.isAbsolute(root) || kind === "bare")
+    throw new Error(
+      result.stderr.trim() || `could not find the main worktree for ${cwd}`,
+    );
+  return root;
+}
+
 export async function localBranches(cwd: string): Promise<string[]> {
   const result = await git(cwd, [
     "for-each-ref",

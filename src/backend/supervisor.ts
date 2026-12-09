@@ -12,6 +12,7 @@ import {
 import {
   currentBranch,
   localBranches,
+  mainWorktreePath,
   remoteOnlyBranches,
   validateProjectPath,
 } from "../system/git.js";
@@ -23,6 +24,7 @@ import {
   RUN_STOP_TIMEOUT_MS,
 } from "../core/instances.js";
 import { createLogger } from "../system/logger.js";
+import { processExists } from "../system/process.js";
 import {
   ensurePrivateDirectory,
   runDirectory,
@@ -39,6 +41,7 @@ import {
   type ProtocolErrorCode,
 } from "../core/protocol.js";
 import {
+  clearTurboCache,
   deleteInstanceRuns,
   eventLogFile,
   loadSupervisorState,
@@ -76,6 +79,7 @@ type SupervisorPersistence = {
   prune(state: SupervisorState, retainedCompletedRuns: number): Promise<void>;
   deleteRuns(instance: InstanceRecord): Promise<void>;
   historicalRunDirectory(runId: string): string;
+  clearCache(mainWorktree: string): Promise<string>;
 };
 
 type SupervisorWorkers = {
@@ -95,6 +99,7 @@ type SupervisorHost = {
   portIsAvailable(port: number): Promise<boolean>;
   inspect(input: BackendPayload<"host.inspect">): Promise<HostInspection>;
   startDockerDaemon(): Promise<number>;
+  mainWorktreePath(checkout: string): Promise<string>;
 };
 
 export type SupervisorDependencies = {
@@ -382,6 +387,66 @@ export class Supervisor {
     return this.dependencies.host
       .startDockerDaemon()
       .then((exitCode) => ({ exitCode }));
+  }
+
+  clearCache(
+    input: BackendPayload<"backend.clearCache">,
+  ): Promise<BackendResult<"backend.clearCache">> {
+    return this.enqueue(async () => {
+      await this.refreshUnlocked();
+      const selected = input.instanceId
+        ? [this.requireInstance(input.instanceId)]
+        : this.state.instances;
+      const checkouts = selected.flatMap(({ config }) =>
+        config.mode === "git" ? [config.path] : [],
+      );
+      const roots = new Map<string, Promise<string>>();
+      const resolveMainWorktree = (checkout: string) => {
+        const cached = roots.get(checkout);
+        if (cached) return cached;
+        const root = this.dependencies.host.mainWorktreePath(checkout);
+        roots.set(checkout, root);
+        return root;
+      };
+      const [repository, ...otherRepositories] = new Set(
+        await Promise.all(checkouts.map(resolveMainWorktree)),
+      );
+      if (!repository)
+        throw new SupervisorError(
+          "INVALID_CONFIG",
+          "select a Git instance to clear its build cache",
+        );
+      if (otherRepositories.length > 0)
+        throw new SupervisorError(
+          "INVALID_CONFIG",
+          "select a Git instance with --instance to choose a repository",
+        );
+
+      const active = await Promise.all(
+        this.state.instances.map(async ({ name, currentRun }) => {
+          if (
+            currentRun?.config.mode !== "git" ||
+            !mayUseBuildCache(currentRun)
+          )
+            return null;
+          return (await resolveMainWorktree(currentRun.config.path)) ===
+            repository
+            ? name
+            : null;
+        }),
+      );
+      const blocking = active.filter((name) => name !== null);
+      if (blocking.length > 0)
+        throw new SupervisorError(
+          "ACTIVE_INSTANCE_CONFLICT",
+          `stop these instances before clearing the shared build cache: ${blocking.join(", ")}`,
+        );
+
+      return {
+        cleared: true,
+        path: await this.dependencies.persistence.clearCache(repository),
+      };
+    });
   }
 
   shutdown(): Promise<BackendResult<"backend.shutdown">> {
@@ -723,6 +788,16 @@ export class Supervisor {
   }
 }
 
+function mayUseBuildCache(run: RunRecord): boolean {
+  if (isActive(run.state)) return true;
+  if (run.errorCode !== "WORKER_RECOVERY_FAILED") return false;
+  // A worker or its child process group can outlive an unreachable socket.
+  return (
+    (run.pid > 1 && processExists(run.pid)) ||
+    (run.childPid !== null && run.childPid > 1 && processExists(-run.childPid))
+  );
+}
+
 function defaultDependencies(env: NodeJS.ProcessEnv): SupervisorDependencies {
   return {
     persistence: {
@@ -748,6 +823,14 @@ function defaultDependencies(env: NodeJS.ProcessEnv): SupervisorDependencies {
         pruneRunHistory(state, env, retainedCompletedRuns),
       deleteRuns: (instance) => deleteInstanceRuns(instance, env),
       historicalRunDirectory: (runId) => runDirectory(runId, env),
+      clearCache: (mainWorktree) => {
+        if (env.TURBO_CACHE_DIR)
+          throw new SupervisorError(
+            "INVALID_CONFIG",
+            "TURBO_CACHE_DIR is set. This command clears the default shared build cache.",
+          );
+        return clearTurboCache(mainWorktree);
+      },
     },
     workers: {
       spawn(requestFile) {
@@ -767,6 +850,7 @@ function defaultDependencies(env: NodeJS.ProcessEnv): SupervisorDependencies {
       portIsAvailable,
       inspect: inspectHost,
       startDockerDaemon: () => startDockerDaemon(true, createLogger(true)),
+      mainWorktreePath,
     },
     createId: randomUUID,
     now: () => new Date(),

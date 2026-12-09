@@ -143,6 +143,7 @@ export async function launchRun(
         config.internet_available,
         config.local_only,
         logger,
+        launchEnv,
       );
       launchPath = worktree.path;
       cleanup = worktree.cleanup;

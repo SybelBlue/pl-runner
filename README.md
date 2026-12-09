@@ -18,12 +18,15 @@ pl logs --instance feature --follow
 pl stop --instance feature
 pl backend status
 pl backend databases       # show linked database names and lifetimes
+pl backend clear-cache --instance feature
 pl backend stop            # leaves managed instances running
 ```
 
 `pl run` and `pl docker` create or update a named profile and then start it. Both accept `--port <host-port>`; Docker maps that port to the image's internal port 3000. Git profiles accept `--isolated-database [off|persistent|ephemeral]`, defaulting to `off`. The bare flag selects `persistent`, which reuses a stable profile-specific PostgreSQL database. `ephemeral` creates a fresh database per run and drops it, including its tables, when the run ends or is stopped. Upstream-triggered reloads within a run reuse its database. Both naming schemes start with `prairielearn_`, matching `prairielearn_*` bulk cleanup commands. Redis remains shared.
 
 `pl backend databases` lists each profile's linked database name, persistent/ephemeral label, and run state. It accepts `--instance <name>` and `--json`; JSON includes the status envelope with database metadata under each run. Completed ephemeral runs show `dropped` or `drop failed`; older run records without a cleanup outcome show `cleanup unknown`. Failed or uncertain cleanup records remain listed after later runs and log pruning, until the profile is deleted. Database existence is not queried. Shared/default and Docker databases are not managed. Database details may be unavailable for workers launched by older versions.
+
+Branch runs use the runner's `worktrees` directory under its state directory. Each worktree is removed when its run ends. Turbo continues to reuse the main checkout's `.turbo/cache` across worktrees. `pl backend clear-cache` removes that shared local build cache on request. Use `--instance <name>` when profiles use multiple repositories. Stop managed Git runs for that repository and finish any builds started outside the runner before clearing the cache. A custom `TURBO_CACHE_DIR` can be managed separately.
 
 Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selects the target only when exactly one profile is eligible; otherwise it lists the names and asks for an explicit selector. Add `--json` for automation. Attached start commands stream only that run's logs; Ctrl+C detaches without stopping PrairieLearn.
 
@@ -36,7 +39,7 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 - `x`: stop the selected instance
 - `r`: restart the selected running instance
 - `c`: configure the selected Git or Docker profile, or view an active run's configuration read-only
-- `b`: open backend controls; `d` toggles linked database details, `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
+- `b`: open backend controls. `c` clears the selected Git profile's shared build cache after confirmation, `d` toggles linked database details, `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
 - arrow keys/PageUp/PageDown or the mouse wheel over the log pane: scroll logs
 - `End`: resume auto-follow
 - `q`: exit without stopping PrairieLearn

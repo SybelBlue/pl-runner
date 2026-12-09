@@ -62,6 +62,7 @@ test(
     };
     let polls = 0;
     let failStatusPolls = true;
+    const cacheRequests: unknown[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -72,9 +73,15 @@ test(
         const request = JSON.parse(buffer.slice(0, newline)) as {
           id: string;
           type: string;
+          payload?: unknown;
         };
         if (request.type === "backend.status") polls += 1;
-        if (request.type === "instance.stop") {
+        if (request.type === "backend.clearCache") {
+          cacheRequests.push(request.payload);
+          socket.end(
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
+          );
+        } else if (request.type === "instance.stop") {
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "STOP_TIMEOUT", message: "clean stop timed out" } })}\n`,
           );
@@ -152,6 +159,14 @@ test(
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
+      view.stdin.write("c");
+      await waitUntil(() => /c confirm/.test(view?.lastFrame() ?? ""));
+      assert.deepEqual(cacheRequests, []);
+      view.stdin.write("c");
+      await waitUntil(() =>
+        /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
+      );
+      assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
       view.stdin.write("b");
       await waitUntil(() => /⌫\/Del delete/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\u007f");

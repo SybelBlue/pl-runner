@@ -173,6 +173,22 @@ export async function deleteInstanceRuns(
   );
 }
 
+export async function clearTurboCache(mainWorktree: string): Promise<string> {
+  const turboDirectory = path.join(mainWorktree, ".turbo");
+  const cacheDirectory = path.join(turboDirectory, "cache");
+  try {
+    for (const directory of [turboDirectory, cacheDirectory]) {
+      const stat = await fs.lstat(directory);
+      if (!stat.isDirectory())
+        throw new Error(`expected a directory at ${directory}`);
+    }
+    await fs.rm(cacheDirectory, { force: true, recursive: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return cacheDirectory;
+}
+
 function dockerHostPort(value: unknown): number | null {
   if (
     typeof value === "number" &&

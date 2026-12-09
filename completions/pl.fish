@@ -43,4 +43,4 @@ complete -c pl -n '__fish_seen_subcommand_from logs' -s f -l follow -d 'Continue
 complete -c pl -n '__fish_seen_subcommand_from logs' -l tail -r -d 'Number of recent events'
 complete -c pl -n '__fish_seen_subcommand_from logs' -l stream -a 'all stdout stderr' -d 'Filter output stream'
 
-complete -c pl -n '__fish_seen_subcommand_from backend' -a 'status databases stop'
+complete -c pl -n '__fish_seen_subcommand_from backend' -a 'status databases clear-cache stop'

@@ -137,7 +137,11 @@ export function App(): React.ReactElement {
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [backendPollError, setBackendPollError] = useState<string | null>(null);
-  const [confirmCleanStop, setConfirmCleanStop] = useState(false);
+  const [backendConfirmation, setBackendConfirmation] = useState<
+    | { action: "clean-stop" }
+    | { action: "clear-cache"; instanceId: string }
+    | null
+  >(null);
   const [showDatabases, setShowDatabases] = useState(false);
   const [backendPollingPaused, setBackendPollingPaused] = useState(false);
 
@@ -362,15 +366,25 @@ export function App(): React.ReactElement {
     setConfirmDelete(false);
   };
 
-  const controlBackend = async (action: "kill" | "restart" | "clean-stop") => {
+  const controlBackend = async (
+    action: "kill" | "restart" | "clean-stop" | "clear-cache",
+    instanceId?: string,
+  ) => {
     setBackendBusy(true);
-    setConfirmCleanStop(false);
+    setBackendConfirmation(null);
     setBackendMessage(null);
     setBackendError(null);
     setBackendPollError(null);
     refreshGeneration.current += 1;
     try {
-      if (action === "restart") {
+      if (action === "clear-cache") {
+        const result = await requestBackend(
+          "backend.clearCache",
+          { instanceId },
+          { autoStart: false },
+        );
+        setBackendMessage(`Cleared shared build cache at ${result.path}`);
+      } else if (action === "restart") {
         setBackendPollingPaused(false);
         const next = await restartBackend(status?.backend.pid);
         setStatus(next);
@@ -406,19 +420,27 @@ export function App(): React.ReactElement {
     if (view === "backend") {
       if (input === "q") exit();
       else if (backendBusy) return;
-      else if (confirmCleanStop) {
-        if (input === "x") void controlBackend("clean-stop");
-        else if (key.escape || input === "n") setConfirmCleanStop(false);
+      else if (backendConfirmation) {
+        if (backendConfirmation.action === "clean-stop" && input === "x")
+          void controlBackend("clean-stop");
+        else if (backendConfirmation.action === "clear-cache" && input === "c")
+          void controlBackend("clear-cache", backendConfirmation.instanceId);
+        else if (key.escape || input === "n") setBackendConfirmation(null);
       } else if (input === "b" || key.escape) {
         setBackendMessage(null);
         setBackendError(null);
-        setConfirmCleanStop(false);
+        setBackendConfirmation(null);
         setView("dashboard");
       } else if (input === "d") {
         setShowDatabases((show) => !show);
       } else if (input === "k") void controlBackend("kill");
+      else if (input === "c" && connected && selected?.config.mode === "git")
+        setBackendConfirmation({
+          action: "clear-cache",
+          instanceId: selected.id,
+        });
       else if (input === "r") void controlBackend("restart");
-      else if (input === "x") setConfirmCleanStop(true);
+      else if (input === "x") setBackendConfirmation({ action: "clean-stop" });
       return;
     }
     if (view === "config") {
@@ -646,7 +668,9 @@ export function App(): React.ReactElement {
         connected={connected}
         status={status}
         busy={backendBusy}
-        confirmCleanStop={confirmCleanStop}
+        confirmCleanStop={backendConfirmation?.action === "clean-stop"}
+        confirmClearCache={backendConfirmation?.action === "clear-cache"}
+        canClearCache={connected && selected?.config.mode === "git"}
         showDatabases={showDatabases}
         message={backendMessage}
         error={backendError}
@@ -775,6 +799,8 @@ export function BackendView({
   status,
   busy = false,
   confirmCleanStop = false,
+  confirmClearCache = false,
+  canClearCache = false,
   showDatabases = false,
   message,
   error,
@@ -784,6 +810,8 @@ export function BackendView({
   status: SupervisorStatus | null;
   busy?: boolean;
   confirmCleanStop?: boolean;
+  confirmClearCache?: boolean;
+  canClearCache?: boolean;
   showDatabases?: boolean;
   message?: string | null;
   error?: string | null;
@@ -801,8 +829,8 @@ export function BackendView({
           : ""}
       </Text>
       <Text dimColor>
-        k kill backend only · x clean stop · r restart · d databases · b/Esc
-        back · q quit
+        k kill backend only · x clean stop · r restart · d databases
+        {canClearCache ? " · c clear build cache" : ""} · b/Esc back · q quit
       </Text>
       <Text dimColor>
         k leaves durable workers and PrairieLearn processes running.
@@ -830,6 +858,11 @@ export function BackendView({
       {confirmCleanStop ? (
         <Text color="yellow">
           Stop all managed instances and the backend? x confirm · n/Esc cancel
+        </Text>
+      ) : null}
+      {confirmClearCache ? (
+        <Text color="yellow">
+          Clear the shared Turbo build cache? c confirm · n/Esc cancel
         </Text>
       ) : null}
       {busy ? <Text color="yellow">Updating backend…</Text> : null}

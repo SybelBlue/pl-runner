@@ -17,7 +17,7 @@ CLI ─────┴→ typed client ─→ (protocol/framing)      │       
 - The supervisor service owns profile and run behavior. One state queue serializes both worker refreshes and mutations so concurrent requests cannot overwrite newer state.
 - Persistence, worker control, and host operations are injected service gateways with production implementations backed by the state store and local processes.
 - One detached worker owns each run. Workers perform preparation, own child process groups, capture output, watch upstream Git state, and remain alive if the supervisor exits.
-- Git workers start shared PostgreSQL and Redis services from the stable source checkout before creating a temporary branch worktree. They require local Redis persistence and writes to be healthy before launch, and temporary worktrees link s3rver storage back to the stable checkout.
+- Git workers start shared PostgreSQL and Redis services from the stable source checkout before creating a branch worktree under the runner's persistent state directory. They require local Redis persistence and writes to be healthy before launch. Branch worktrees link s3rver storage back to the stable checkout and are removed during worker cleanup.
 - Named profiles have unique host ports and independent current runs and histories. Any number can be active concurrently. A run contains an immutable configuration snapshot.
 
 ## Source layout
@@ -31,11 +31,11 @@ CLI ─────┴→ typed client ─→ (protocol/framing)      │       
 
 ## Protocol
 
-Supervisor protocol v4 uses newline-delimited JSON on a permission-restricted Unix-domain socket. Every request contains `protocol`, `id`, `type`, and `payload`; every response repeats the ID and contains either `result` or a structured `error`. Long-lived log connections bind to an instance and immutable run ID before receiving sequenced `log` events.
+Supervisor protocol v5 uses newline-delimited JSON on a permission-restricted Unix-domain socket. Every request contains `protocol`, `id`, `type`, and `payload`; every response repeats the ID and contains either `result` or a structured `error`. Long-lived log connections bind to an instance and immutable run ID before receiving sequenced `log` events.
 
-The supervisor supports handshake/capabilities, aggregate status, profile create/update/delete, host inspection, profile-scoped start/stop/restart, run-scoped log tail/subscription, approved Docker-daemon startup, and backend status/shutdown. The internal worker protocol remains v1 and supports status and stop so a v4 supervisor can recover workers launched before an upgrade. Workers optionally report linked database metadata in their state; older workers may omit it.
+The supervisor supports handshake/capabilities, aggregate status, profile create/update/delete, host inspection, profile-scoped start/stop/restart, run-scoped log tail/subscription, approved Docker-daemon startup, shared build cache clearing, and backend status/shutdown. The internal worker protocol remains v1 and supports status and stop so a v5 supervisor can recover workers launched before an upgrade. Workers optionally report linked database metadata in their state; older workers may omit it.
 
-The envelope and operation-specific payloads are runtime-validated from the same operation map used for client-side TypeScript inference. A new client gracefully shuts down a legacy v1, v2, or v3 supervisor, leaves its workers running, starts v4 on the same socket, migrates state, and reconnects to those workers.
+The envelope and operation-specific payloads are runtime-validated from the same operation map used for client-side TypeScript inference. A new client gracefully shuts down a legacy v1 through v4 supervisor, leaves its workers running, starts v5 on the same socket, migrates state when needed, and reconnects to those workers. Existing workers move to the new worktree location on their next managed run.
 
 ## Lifecycle and recovery
 
@@ -58,6 +58,7 @@ Git workers write a private effective PrairieLearn config into the run directory
 - Before replacing a run, the supervisor retains any ephemeral database with failed or unknown cleanup in the profile’s `unresolvedDatabases` list. These records survive run-log pruning and remain visible in CLI and dashboard output until profile deletion.
 - The event log sanitizes ANSI/OSC and other terminal control sequences before persistence.
 - Logs retain each profile's active run and five completed runs, bounded to 10 MiB per run. Profile deletion removes those run directories but does not delete persistent databases.
+- Turbo handles local build cache sharing across worktrees. The clear-cache operation resolves Git's main worktree and deletes its default `.turbo/cache` under the same supervisor queue used to start runs. It refuses while a managed Git run for that repository is active.
 - There is no network listener, remote client, cross-user access, elevation, or arbitrary shell-command endpoint.
 
 For isolated runs, the runner forwards explicit PostgreSQL connection fields from the merged config only to PostgreSQL commands using standard `PG*` environment variables, including for cleanup. Isolation `off` skips this interpretation, and `make dev` keeps its original environment without injected connection overrides. Ephemeral mode requires PostgreSQL client tools and server 13 or newer, checked before creation using `dropdb --version` and `SHOW server_version_num`. PostgreSQL tools select the non-empty configured user or `postgres`, independent of inherited `PGUSER`; other omitted settings retain their environment fallbacks. The runner does not load PrairieLearn implementation modules or infer runtime-version defaults. PostgreSQL commands have a 10-second deadline that kills their process group, plus a default 5-second `PGCONNECT_TIMEOUT`. A failed or timed-out drop is recorded as `drop_failed`, while successful cleanup records `dropped`; this metadata is persisted before the terminal worker state. Invalid effective connection configuration reports `INVALID_CONFIG`.

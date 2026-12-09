@@ -20,6 +20,7 @@ const payloads = {
   hello: {},
   "status.get": {},
   "backend.status": {},
+  "backend.clearCache": { instanceId: "one" },
   "instance.get": { instanceId: "one" },
   "instance.create": { name: "one", config },
   "instance.update": { instanceId: "one", name: "renamed", config },

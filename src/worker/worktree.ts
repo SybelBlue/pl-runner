@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { formatRelativeTime } from "../system/format.js";
 import { git, repoRoot } from "../system/git.js";
+import { ensurePrivateDirectory, runtimePaths } from "../system/paths.js";
 import type { Logger } from "../core/types.js";
 
 export type WorktreeInfo = {
@@ -26,14 +25,9 @@ export async function createBranchWorktree(
   online: boolean,
   localOnly: boolean,
   logger: Logger,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<WorktreeInfo> {
   const root = await repoRoot(sourcePath);
-  const slug = branchSlug(branch);
-  const worktreePath = await fs.mkdtemp(
-    path.join(os.tmpdir(), `prairielearn-${slug}.`),
-  );
-  const tempBranch = `prairielearn/tmp/${slug}-${path.basename(worktreePath)}`;
-
   if (online && !localOnly) {
     await git(root, [
       "fetch",
@@ -43,6 +37,14 @@ export async function createBranchWorktree(
   }
 
   const startRef = await pickStartRef(root, branch);
+  const { stateDir, worktreesDir } = runtimePaths(env);
+  await ensurePrivateDirectory(stateDir);
+  await ensurePrivateDirectory(worktreesDir);
+  const slug = branchSlug(branch);
+  const worktreePath = await fs.mkdtemp(
+    path.resolve(worktreesDir, `prairielearn-${slug}.`),
+  );
+  const tempBranch = `prairielearn/tmp/${slug}-${path.basename(worktreePath)}`;
   const add = await git(root, [
     "worktree",
     "add",
@@ -74,9 +76,24 @@ export async function createBranchWorktree(
     tempBranch,
     cleanup: async () => {
       logger.info("cleaning worktree...");
-      await git(root, ["worktree", "remove", "--force", worktreePath]);
+      const remove = await git(root, [
+        "worktree",
+        "remove",
+        "--force",
+        worktreePath,
+      ]);
+      if (remove.status !== 0) {
+        logger.warn(
+          `could not remove worktree ${worktreePath}: ${remove.stderr.trim()}`,
+        );
+        return;
+      }
       logger.info("cleaning temp branch...");
-      await git(root, ["branch", "-D", tempBranch]);
+      const deleteBranch = await git(root, ["branch", "-D", tempBranch]);
+      if (deleteBranch.status !== 0)
+        logger.warn(
+          `could not remove branch ${tempBranch}: ${deleteBranch.stderr.trim()}`,
+        );
     },
   };
 }
