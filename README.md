@@ -35,7 +35,7 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 Each profile has a tab with its configuration and live log tail. Click a tab or use Left/Right to select the adjacent profile. Use `:tab <name>` to jump directly.
 
 - Press `:` to preview commands and short descriptions. Type to filter and use Up/Down to highlight a completion. Enter runs the highlighted command directly. Tab inserts it into the prompt for further editing. Space after `:backend` or `:tab` shows its argument completions.
-- Use Up/Down to select a config field, Enter to edit or save the field’s current value, and Escape to cancel the edit. Use Tab to insert a highlighted path or branch suggestion. Active runs show a read-only summary of their mode, source path, and settings that differ from defaults.
+- Use Up/Down to select a config field, Enter to edit or save the field’s current value, and Escape to cancel the edit. Use Tab to insert a highlighted path or branch suggestion. Active runs show a one-line config summary above the full-width logs. Git database isolation is always shown in yellow.
 - Use Home, PageUp/PageDown, or the mouse wheel over the logs to scroll. End resumes following. `:logs` opens a plain-text snapshot of the selected run’s full retained log in `$VISUAL`, `$EDITOR`, or `vi`. For editors that open a separate window, include a wait flag such as `VISUAL='code --wait'`.
 - `:new` creates a Git profile with the next free name and port. `:new docker` creates a Docker profile. A profile’s mode is set at creation.
 - `:start`, `:stop`, and `:restart` control the selected instance. `:delete` removes a stopped profile and its logs after `:confirm`.

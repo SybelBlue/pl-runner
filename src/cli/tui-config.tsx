@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { resolvePath, type DirectorySuggestion } from "../system/path.js";
 import type { LaunchConfig } from "../core/types.js";
+import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
 
 type ConfigField = {
   label: string;
@@ -49,6 +50,36 @@ export function windowStart(
   return Math.max(0, Math.min(selected - Math.floor(slots / 2), count - slots));
 }
 
+export function RunConfigBar({
+  config,
+}: {
+  config: LaunchConfig;
+}): React.ReactElement {
+  const items: string[] = [config.mode];
+  if (config.mode === "git") {
+    if (config.branch) items.push(config.branch);
+    if (config.force_rebuild) items.push("✓ make deps");
+    if (config.no_watch_upstream) items.push("✗ watch upstream");
+  } else if (config.image !== DEFAULT_DOCKER_IMAGE_TAG) {
+    items.push(config.image);
+  }
+  if (config.local_only) items.push("✓ local only");
+
+  return (
+    <Box height={1} flexShrink={0} overflow="hidden">
+      <Text wrap="truncate-end">
+        {config.mode === "git" ? (
+          <>
+            <Text color="yellow">DB {config.isolated_database}</Text>
+            {" · "}
+          </>
+        ) : null}
+        {items.join(" · ")}
+      </Text>
+    </Box>
+  );
+}
+
 export function ConfigView({
   name,
   draft,
@@ -59,7 +90,6 @@ export function ConfigView({
   directorySuggestions = [],
   directorySuggestionsLoading,
   directorySuggestionsError,
-  readOnly,
   saving,
   rows = Infinity,
 }: {
@@ -72,7 +102,6 @@ export function ConfigView({
   directorySuggestions?: DirectorySuggestion[];
   directorySuggestionsLoading?: boolean;
   directorySuggestionsError?: string | null;
-  readOnly?: boolean;
   saving?: boolean;
   rows?: number;
 }): React.ReactElement {
@@ -96,7 +125,7 @@ export function ConfigView({
   );
   const details: React.ReactNode[] = [];
 
-  if (!readOnly && editing) {
+  if (editing) {
     if (suggestions.length) {
       details.push(
         ...suggestions
@@ -141,7 +170,7 @@ export function ConfigView({
         {hint}
       </Text>,
     );
-  } else if (!readOnly) {
+  } else {
     details.push(
       ...configDetails(draft, field, hostInfo).map((detail) => (
         <Text key={detail} wrap="truncate-end" dimColor>
@@ -152,7 +181,7 @@ export function ConfigView({
   }
 
   const detailRows = Math.min(details.length, Math.max(0, rows - 2));
-  const fieldRows = Math.max(1, rows - 1 - detailRows);
+  const fieldRows = Math.max(0, rows - 1 - detailRows);
   const start = windowStart(fields.length, fieldIndex, fieldRows);
   const profile = { name: name ?? "", config: draft };
   return (
@@ -161,36 +190,33 @@ export function ConfigView({
         <Text bold color="cyan">
           Configuration
         </Text>
-        <Text dimColor>
-          {" · "}
-          {readOnly ? "Read-only" : saving ? "Saving…" : "Enter edit"}
-        </Text>
+        <Text dimColor> · {saving ? "Saving…" : "Enter edit"}</Text>
       </Text>
-      {fields.slice(start, start + fieldRows).map((entry, index) => {
-        const highlighted = !readOnly && start + index === fieldIndex;
-        const open = !readOnly && editing?.key === entry.key;
+      {fields.slice(start, start + fieldRows).map((entry) => {
+        const highlighted = entry === field;
+        const color =
+          entry.key === "isolated_database"
+            ? "yellow"
+            : highlighted
+              ? "cyan"
+              : undefined;
+        const open = editing?.key === entry.key;
         const value = displayProfileFieldValue(profile, entry.key);
         return (
           <Box key={entry.key} height={1}>
             <Box flexShrink={0}>
-              <Text color={highlighted ? "cyan" : undefined}>
-                {highlighted ? "› " : readOnly ? "" : "  "}
+              <Text color={color}>
+                {highlighted ? "› " : "  "}
                 {entry.label}
                 {": "}
               </Text>
             </Box>
             <Box flexGrow={1} minWidth={0} overflow="hidden">
               <Text
-                color={highlighted ? "cyan" : undefined}
+                color={color}
                 wrap={open ? "truncate-start" : "truncate-end"}
               >
-                {open
-                  ? `${editing.value}█`
-                  : readOnly && entry.kind === "boolean"
-                    ? value === "true"
-                      ? "✓"
-                      : "✗"
-                    : value}
+                {open ? `${editing.value}█` : value}
               </Text>
             </Box>
           </Box>
@@ -283,37 +309,11 @@ export function configFields(config: LaunchConfig): ConfigField[] {
   ];
 }
 
-export function profileFields(
-  config: LaunchConfig,
-  readOnly = false,
-): ConfigField[] {
-  const mode: ConfigField = { label: "Mode", key: "mode", kind: "readonly" };
-  const fields = configFields(config);
-  if (!readOnly) {
-    return [
-      { label: "Profile name", key: "name", kind: "text" },
-      mode,
-      ...fields,
-    ];
-  }
-
-  // The profile header already shows the name and port.
-  const defaults =
-    config.mode === "git" ? defaultGitConfig() : defaultDockerConfig();
+export function profileFields(config: LaunchConfig): ConfigField[] {
   return [
-    mode,
-    ...fields
-      .filter(
-        ({ key }) =>
-          key === "path" ||
-          key === "course_path" ||
-          (key !== "port" &&
-            displayFieldValue(config, key) !==
-              displayFieldValue(defaults, key)),
-      )
-      .map((field) =>
-        field.key === "branch" ? { ...field, label: "Branch/ref" } : field,
-      ),
+    { label: "Profile name", key: "name", kind: "text" },
+    { label: "Mode", key: "mode", kind: "readonly" },
+    ...configFields(config),
   ];
 }
 
@@ -321,7 +321,7 @@ export function defaultDockerConfig(port = 3000): LaunchConfig {
   return {
     mode: "docker",
     course_path: ".",
-    image: "us-prod-live",
+    image: DEFAULT_DOCKER_IMAGE_TAG,
     port,
     tmp_dir: "/tmp",
     local_only: false,

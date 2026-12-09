@@ -17,7 +17,7 @@ import {
   branchSuggestions,
   ConfigView,
   configFields,
-  profileFields,
+  RunConfigBar,
 } from "../src/cli/tui-config.tsx";
 import type {
   LaunchConfig,
@@ -395,29 +395,26 @@ test("shows Docker image details only while the image field is highlighted", () 
   assert.match(view.lastFrame() ?? "", /Images: us-prod-live \(2026-10-26\)/);
 });
 
-test("shows a compact read-only summary with changed settings and no hints", () => {
-  const config = { ...gitConfig, no_watch_upstream: true };
-  const view = render(
-    <ConfigView
-      draft={config}
-      fields={profileFields(config, true)}
-      fieldIndex={2}
-      editing={null}
-      hostInfo={{ currentBranch: "main", localBranches: ["main", "feature"] }}
-      readOnly
-    />,
+test("summarizes an active run on one line and prioritizes database isolation", () => {
+  assert.equal(
+    renderToString(
+      <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
+      { columns: 80 },
+    ),
+    "DB off · git · main · ✗ watch upstream · ✓ local only",
   );
-  const frame = view.lastFrame() ?? "";
-
-  assert.match(frame, /Configuration · Read-only/);
-  assert.match(frame, /Mode: git/);
-  assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
-  assert.match(frame, /Branch\/ref: main/);
-  assert.match(frame, /Local checkout only: ✓/);
-  assert.match(frame, /Watch upstream: ✗/);
-  assert.doesNotMatch(
-    frame,
-    /Enter edit|Current branch|Available branches|Isolated database|Host port|Always run make deps|›/,
+  const longBranch = {
+    ...gitConfig,
+    branch: "a-branch-name-that-is-too-long-for-the-config-bar",
+    isolated_database: "ephemeral" as const,
+  };
+  const narrow = renderToString(<RunConfigBar config={longBranch} />, {
+    columns: 32,
+  });
+  assert.match(narrow, /^DB ephemeral · git · .*…$/);
+  assert.equal(
+    renderToString(<RunConfigBar config={dockerConfig} />),
+    "docker",
   );
 });
 

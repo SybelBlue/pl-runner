@@ -68,7 +68,11 @@ test(
             instanceId: id,
             runDir: `/runs/${id}`,
             workerSocket: "/tmp/worker.sock",
-            config: { ...profileConfig, path: "/run-snapshot" },
+            config: {
+              ...profileConfig,
+              path: "/run-snapshot",
+              branch: "run-ref",
+            },
             state: index === 1 ? "running" : "stopped",
             pid: 1,
             childPid: null,
@@ -267,9 +271,13 @@ test(
       key("\r");
       await waitFor(/Saving…/);
       key("\u001b[C");
-      await waitFor(/Tail of run 1/);
-      assert.match(frame(), /Read-only/);
-      assert.match(frame(), /PrairieLearn path: \/run-snapshot/);
+      await waitFor(/Log entry 31 for run 1/);
+      assert.match(
+        frame(),
+        /DB off · git · run-ref[^\n]*\nLive logs · Following/,
+      );
+      assert.doesNotMatch(frame(), /\/run-snapshot|Configuration/);
+      assert.match(frame(), /Tail of run 1/);
       key("\r");
       assert.doesNotMatch(frame(), /█/);
       assert.ok(finishSave);

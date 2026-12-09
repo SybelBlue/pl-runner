@@ -32,6 +32,7 @@ import {
 } from "./tui-commands.js";
 import {
   ConfigView,
+  RunConfigBar,
   branchSuggestions,
   defaultDockerConfig,
   defaultGitConfig,
@@ -177,7 +178,7 @@ export function App(): React.ReactElement {
       : (save?.draft ?? selected)
     : null;
   const config = draft?.config;
-  const fields = config ? profileFields(config, active) : [];
+  const fields = config && !active ? profileFields(config) : [];
   const field = fields[Math.min(fieldIndex, fields.length - 1)];
   const fieldEditor =
     !active &&
@@ -191,12 +192,12 @@ export function App(): React.ReactElement {
   const showingProfiles = !showBackend && !showHelp;
 
   const tabs = tabWindow(instances.length, selectedIndex, columns);
-  const wide = columns >= 104;
+  const splitWorkspace = !active && columns >= 104;
   const commandRows = Math.min(5, Math.floor((rows - 5) / 3));
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
     : Math.max(2, rows - 5);
-  const configRows = wide
+  const configRows = splitWorkspace
     ? workspaceRows
     : Math.max(0, Math.min(workspaceRows - 2, Math.ceil(workspaceRows / 2)));
   const logRows = Math.max(1, logWindow.clientHeight);
@@ -923,7 +924,7 @@ export function App(): React.ReactElement {
     if (key.pageUp || key.pageDown) scrollLogs(key.pageUp ? logRows : -logRows);
     else if (key.end) setLogPosition(null);
     else if (key.home) scrollLogs(events.length);
-    else if (key.upArrow || key.downArrow) {
+    else if (!active && (key.upArrow || key.downArrow)) {
       const direction = key.upArrow ? -1 : 1;
       setFieldIndex((index) =>
         Math.max(
@@ -1014,36 +1015,39 @@ export function App(): React.ReactElement {
           <ProfileHeader instance={selected} />
           <Box
             ref={workspaceRef}
-            flexDirection={wide ? "row" : "column"}
+            flexDirection={splitWorkspace ? "row" : "column"}
             flexGrow={1}
             minHeight={0}
             overflow="hidden"
           >
-            <Box
-              width={wide ? 42 : undefined}
-              marginRight={wide ? 2 : 0}
-              height={wide ? undefined : configRows}
-              flexShrink={0}
-              flexDirection="column"
-              overflow="hidden"
-            >
-              <ConfigView
-                name={draft.name}
-                draft={draft.config}
-                fields={fields}
-                fieldIndex={Math.min(fieldIndex, fields.length - 1)}
-                editing={fieldEditor}
-                hostInfo={hostInfo}
-                directorySuggestions={directoryMatches?.suggestions}
-                directorySuggestionsLoading={Boolean(
-                  editingDirectory && !directoryMatches,
-                )}
-                directorySuggestionsError={directoryMatches?.error}
-                readOnly={active}
-                saving={save?.state === "saving"}
-                rows={configRows}
-              />
-            </Box>
+            {active ? (
+              <RunConfigBar config={draft.config} />
+            ) : (
+              <Box
+                width={splitWorkspace ? 42 : undefined}
+                marginRight={splitWorkspace ? 2 : 0}
+                height={splitWorkspace ? undefined : configRows}
+                flexShrink={0}
+                flexDirection="column"
+                overflow="hidden"
+              >
+                <ConfigView
+                  name={draft.name}
+                  draft={draft.config}
+                  fields={fields}
+                  fieldIndex={Math.min(fieldIndex, fields.length - 1)}
+                  editing={fieldEditor}
+                  hostInfo={hostInfo}
+                  directorySuggestions={directoryMatches?.suggestions}
+                  directorySuggestionsLoading={Boolean(
+                    editingDirectory && !directoryMatches,
+                  )}
+                  directorySuggestionsError={directoryMatches?.error}
+                  saving={save?.state === "saving"}
+                  rows={configRows}
+                />
+              </Box>
+            )}
             <Box
               ref={logPaneRef}
               flexDirection="column"
