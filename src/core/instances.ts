@@ -70,6 +70,9 @@ export function instanceStatus(instance: InstanceRecord): InstanceStatus {
     id: instance.id,
     name: instance.name,
     config: instance.config,
+    ...(instance.alternateConfig
+      ? { alternateConfig: instance.alternateConfig }
+      : {}),
     run: instance.currentRun,
     ...(instance.unresolvedDatabases?.length
       ? { unresolvedDatabases: instance.unresolvedDatabases }

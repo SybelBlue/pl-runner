@@ -215,24 +215,34 @@ function normalizeState(
             item.config,
           ),
         )
-        .map((instance) => ({
-          id: instance.id,
-          name: instance.name,
-          config: normalizeDatabaseConfig(instance.config),
-          currentRun: normalizeSavedRun(instance.currentRun),
-          history: Array.isArray(instance.history)
-            ? instance.history.filter(
-                (item): item is string => typeof item === "string",
-              )
-            : [],
-          ...(Array.isArray(instance.unresolvedDatabases)
-            ? {
-                unresolvedDatabases: normalizeUnresolvedDatabases(
-                  instance.unresolvedDatabases,
-                ),
-              }
-            : {}),
-        }))
+        .map((instance) => {
+          const config = normalizeDatabaseConfig(instance.config);
+          const alternateConfig = migrateLaunchConfig(
+            instance.alternateConfig,
+            config.port,
+          );
+          return {
+            id: instance.id,
+            name: instance.name,
+            config,
+            ...(alternateConfig && alternateConfig.mode !== config.mode
+              ? { alternateConfig }
+              : {}),
+            currentRun: normalizeSavedRun(instance.currentRun),
+            history: Array.isArray(instance.history)
+              ? instance.history.filter(
+                  (item): item is string => typeof item === "string",
+                )
+              : [],
+            ...(Array.isArray(instance.unresolvedDatabases)
+              ? {
+                  unresolvedDatabases: normalizeUnresolvedDatabases(
+                    instance.unresolvedDatabases,
+                  ),
+                }
+              : {}),
+          };
+        })
     : [];
   return {
     schemaVersion: 4,

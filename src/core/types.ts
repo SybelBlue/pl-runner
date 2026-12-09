@@ -107,6 +107,7 @@ export type InstanceRecord = {
   id: string;
   name: string;
   config: LaunchConfig;
+  alternateConfig?: LaunchConfig;
   currentRun: RunRecord | null;
   history: string[];
   unresolvedDatabases?: UnresolvedDatabase[];
@@ -122,6 +123,7 @@ export type InstanceStatus = {
   id: string;
   name: string;
   config: LaunchConfig;
+  alternateConfig?: LaunchConfig;
   run: RunRecord | null;
   unresolvedDatabases?: UnresolvedDatabase[];
 };

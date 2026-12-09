@@ -88,6 +88,8 @@ test(
     let finishSave: (() => void) | undefined;
     let saveCount = 0;
     let rejectSave = false;
+    let internetAvailable = true;
+    let backendInspections = 0;
     const mutations: string[] = [];
     const starts: unknown[] = [];
     const server = net.createServer((socket) => {
@@ -100,7 +102,12 @@ test(
         const request = JSON.parse(buffer.slice(0, newline)) as {
           id: string;
           type: string;
-          payload: { instanceId: string; name: string; config: LaunchConfig };
+          payload: {
+            instanceId: string;
+            name: string;
+            config: LaunchConfig;
+            path?: string;
+          };
         };
         const reply = (result: unknown) =>
           socket.end(
@@ -115,9 +122,15 @@ test(
         if (type === "hello") reply(status.backend);
         else if (type === "status.get" || type === "backend.status")
           reply(status);
-        else if (type === "host.inspect")
-          reply({ currentBranch: "main", localBranches: ["main", "feature"] });
-        else if (type === "logs.tail")
+        else if (type === "host.inspect") {
+          if (!payload.path) backendInspections += 1;
+          reply({
+            dependencies: { git: true, docker: false, pnpm: true, uv: true },
+            internetAvailable,
+            currentBranch: "main",
+            localBranches: ["main", "feature"],
+          });
+        } else if (type === "logs.tail")
           reply(
             Array.from({ length: 40 }, (_, index) => ({
               seq: index + 1,
@@ -137,6 +150,8 @@ test(
               ({ id }) => id === payload.instanceId,
             )!;
             instance.name = payload.name;
+            if (instance.config.mode !== payload.config.mode)
+              instance.alternateConfig = instance.config;
             instance.config = payload.config;
             reply(instance);
           };
@@ -181,8 +196,11 @@ test(
 
     let view: ReturnType<typeof render> | undefined;
     const frame = () => view?.lastFrame() ?? "";
-    const waitFor = async (condition: RegExp | (() => boolean)) => {
-      const deadline = Date.now() + 3_000;
+    const waitFor = async (
+      condition: RegExp | (() => boolean),
+      timeout = 3_000,
+    ) => {
+      const deadline = Date.now() + timeout;
       const ready =
         typeof condition === "function"
           ? condition
@@ -263,8 +281,17 @@ test(
       key("\u001b[D");
       await waitFor(/omega · stopped/);
 
-      resize(64, 16);
+      resize(64, 15);
       command("tab alpha");
+      await waitFor(/› Profile name: alpha/);
+      await waitFor(/Always run make deps: ✗/);
+      assert.match(
+        frame(),
+        /\nProfile\n[\s\S]*\nRuntime\n[\s\S]*Postgres DB[^\n]*\nSource\n[\s\S]*Always run make deps/,
+      );
+      assert.doesNotMatch(frame(), /Live logs/);
+
+      resize(64, 21);
       await waitFor(/Tail of run 0/);
       assert.match(frame(), /Profile name: alpha/);
       assert.match(frame(), /Configuration[\s\S]*Live logs · Following/);
@@ -288,12 +315,14 @@ test(
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
         frame(),
-        /db main · git run-ref[^\n]*\nLive logs · Following/,
+        /db shared · git run-ref[^\n]*\nLive logs · Following/,
       );
       assert.doesNotMatch(frame(), /\/run-snapshot|Configuration/);
       assert.match(frame(), /Tail of run 1/);
       key("\r");
+      key(" ");
       assert.doesNotMatch(frame(), /█/);
+      assert.equal(saveCount, 1);
       assert.ok(finishSave);
       finishSave();
       finishSave = undefined;
@@ -303,18 +332,35 @@ test(
       assert.equal(status.instances[0]?.config.quiet, true);
 
       key("\u001b[B");
-      await waitFor(/› Mode: git/);
-      key("\r");
-      await waitFor(/Mode is set at creation/);
-      assert.equal(saveCount, 1);
-      key("\u001b[B");
+      await waitFor(/› Mode: ● Git  ○ Docker/);
+      assert.match(frame(), /Space toggle/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === 2 &&
+          /› Mode: ○ Git  ● Docker/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.match(frame(), /Course path:/);
+      assert.equal(status.instances[0]?.config.port, config.port);
+      assert.equal(status.instances[0]?.config.quiet, true);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === 3 &&
+          /› Mode: ● Git  ○ Docker/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.deepEqual(status.instances[0]?.config, config);
+
+      key("\u001b[B".repeat(3));
       await waitFor(/› PrairieLearn path/);
       key("\r");
       await waitFor(/checkout · directory/);
       key("\t");
       await waitFor(/child · directory/);
       key("\r");
-      await waitFor(() => saveCount === 2 && !/█|Saving…/.test(frame()));
+      await waitFor(() => saveCount === 4 && !/█|Saving…/.test(frame()));
       assert.equal(status.instances[0]?.config.mode, "git");
       assert.equal(
         (status.instances[0]?.config as GitLaunchConfig).path,
@@ -323,20 +369,20 @@ test(
 
       const beforeBranch = saveCount;
       key("\u001b[B");
-      await waitFor(/› Branch\/ref/);
+      await waitFor(/› Checkout: main · worktree/);
       key("\r");
-      await waitFor(/Current branch \(main\) · current/);
+      await waitFor(/Current checkout \(main\)/);
       key("\r");
-      await waitFor(/Branch\/ref \(blank=current\): main$/m);
+      await waitFor(/› Checkout: main · worktree/);
       assert.equal(saveCount, beforeBranch);
       assert.equal(
         (status.instances[0]?.config as GitLaunchConfig).branch,
         "main",
       );
       key("\r");
-      await waitFor(/Current branch \(main\) · current/);
+      await waitFor(/Current checkout \(main\)/);
       key("\u001b[B");
-      await waitFor(/› Current branch \(main\) · current/);
+      await waitFor(/› Current checkout \(main\)/);
       key("\r");
       await waitFor(
         () => saveCount === beforeBranch + 1 && !/█|Saving…/.test(frame()),
@@ -345,7 +391,128 @@ test(
         (status.instances[0]?.config as GitLaunchConfig).branch,
         null,
       );
-      key("\u001b[A".repeat(3));
+      await waitFor(/› Checkout: Current checkout \(main\)/);
+      key("\r");
+      await waitFor(/› Current checkout \(main\)/);
+      key("\u001b[B");
+      await waitFor(/› main · local/);
+      key("\r");
+      await waitFor(
+        () =>
+          saveCount === beforeBranch + 2 &&
+          /› Checkout: main · worktree/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).branch,
+        "main",
+      );
+
+      resize(104, 16);
+      key("\u001b[A".repeat(2));
+      await waitFor(/› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/);
+      assert.match(frame(), /Space cycle/);
+      const databaseModes = [
+        {
+          label: /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/,
+          value: "persistent",
+        },
+        {
+          label: /› Postgres DB: ○ Shared  ○ Persistent  ● Ephemeral/,
+          value: "ephemeral",
+        },
+        {
+          label: /› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/,
+          value: "off",
+        },
+      ];
+      for (const [index, { label, value }] of databaseModes.entries()) {
+        key(" ");
+        await waitFor(
+          () =>
+            saveCount === beforeBranch + 3 + index &&
+            label.test(frame()) &&
+            !/Saving…/.test(frame()),
+        );
+        assert.equal(
+          (status.instances[0]?.config as GitLaunchConfig).isolated_database,
+          value,
+        );
+      }
+      resize(64, 16);
+
+      const beforeFlags = saveCount;
+      key("\u001b[B".repeat(4));
+      await waitFor(/› Always run make deps: ✗/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 1 &&
+          /› Always run make deps: ✓/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(
+        (status.instances[0]?.config as GitLaunchConfig).force_rebuild,
+        true,
+      );
+      key("\u001b[A");
+      await waitFor(/› Git updates: ○ Watch  ○ Pull once  ● Local only/);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 2 &&
+          /› Git updates: ● Watch  ○ Pull once  ○ Local only/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      const savedConfig = () => status.instances[0]?.config as GitLaunchConfig;
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, false);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 3 &&
+          /› Git updates: ○ Watch  ● Pull once  ○ Local only/.test(frame()) &&
+          !/Saving…/.test(frame()),
+      );
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, true);
+      key("\r");
+      await waitFor(/↑\/↓ choose · Enter save/);
+      internetAvailable = false;
+      await waitFor(/Offline · Git skips network updates/, 7_000);
+      assert.match(
+        frame(),
+        /› Git updates: ○ Watch  ○ Pull once  ● Local only/,
+      );
+      assert.doesNotMatch(frame(), /↑\/↓ choose · Enter save/);
+
+      key(" ");
+      key("\r");
+      key("\u001b[A".repeat(6));
+      await waitFor(/› Profile name: alpha-edited/);
+      assert.match(frame(), /Offline · Git skips network updates/);
+      assert.doesNotMatch(frame(), /Dependencies/);
+      assert.equal(saveCount, beforeFlags + 3);
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, true);
+
+      internetAvailable = true;
+      const previousBackendInspections = backendInspections;
+      command("backend");
+      await waitFor(
+        () =>
+          backendInspections > previousBackendInspections &&
+          /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
+      );
+      command("tab alpha-edited");
+      await waitFor(
+        () =>
+          /› Profile name: alpha-edited/.test(frame()) &&
+          !/Offline/.test(frame()),
+      );
+      key("\u001b[B".repeat(6));
+      await waitFor(/› Git updates: ○ Watch  ● Pull once  ○ Local only/);
+      key("\u001b[A".repeat(6));
       await waitFor(/› Profile name: alpha-edited/);
 
       rejectSave = true;

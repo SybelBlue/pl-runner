@@ -17,6 +17,7 @@ import {
   ConfigView,
   configFields,
   displayProfileFieldValue,
+  profileFields,
   RunConfigBar,
   updateProfileField,
 } from "../src/cli/tui-config.tsx";
@@ -101,22 +102,96 @@ test("only enables restart while the instance is running", () => {
   }
 });
 
-test("exposes profile ports and displays the shared Git database as main", () => {
+test("groups both profile modes into Profile, Runtime, and Source", () => {
   assert.deepEqual(
-    configFields(gitConfig)
-      .slice(2, 4)
-      .map((field) => field.key),
-    ["port", "isolated_database"],
+    profileFields(gitConfig).map(({ section, key }) => [section, key]),
+    [
+      ["Profile", "name"],
+      ["Profile", "mode"],
+      ["Runtime", "port"],
+      ["Runtime", "isolated_database"],
+      ["Source", "path"],
+      ["Source", "branch"],
+      ["Source", "git_updates"],
+      ["Source", "force_rebuild"],
+    ],
   );
-  assert.equal(
-    configFields(dockerConfig).some((field) => field.key === "port"),
-    true,
+  assert.deepEqual(
+    profileFields(dockerConfig).map(({ section, key }) => [section, key]),
+    [
+      ["Profile", "name"],
+      ["Profile", "mode"],
+      ["Runtime", "port"],
+      ["Runtime", "tmp_dir"],
+      ["Source", "course_path"],
+      ["Source", "image"],
+      ["Source", "local_only"],
+    ],
   );
-  const isolation = configFields(gitConfig).find(
-    (field) => field.key === "isolated_database",
+});
+
+test("maps the Git update radio choices to the existing profile flags", () => {
+  const fields = configFields(gitConfig);
+  const fieldIndex = fields.findIndex(({ key }) => key === "git_updates");
+  const updates = fields[fieldIndex]!;
+  const draft = { name: "example", config: gitConfig };
+  assert.equal(displayProfileFieldValue(draft, updates.key), "local only");
+
+  for (const [choice, localOnly, noWatch] of [
+    ["watch", false, false],
+    ["pull once", false, true],
+    ["local only", true, true],
+  ] as const) {
+    const updated = updateProfileField(draft, updates, choice);
+    assert.deepEqual(updated.config, {
+      ...gitConfig,
+      local_only: localOnly,
+      no_watch_upstream: noWatch,
+    });
+    assert.equal(displayProfileFieldValue(updated, updates.key), choice);
+  }
+  assert.match(
+    renderToString(
+      <ConfigView
+        draft={gitConfig}
+        fields={fields}
+        fieldIndex={fieldIndex}
+        editing={null}
+        hostInfo={null}
+        columns={42}
+      />,
+      { columns: 42 },
+    ),
+    /Git updates\n› ○ Watch  ○ Pull once  ● Local only/,
   );
+});
+
+test("shows all Postgres choices in wide and narrow config panes", () => {
+  const fields = configFields(gitConfig);
+  const fieldIndex = fields.findIndex(({ key }) => key === "isolated_database");
+  const isolation = fields[fieldIndex];
   assert.ok(isolation);
+  assert.equal(isolation.kind, "radio");
   assert.deepEqual(isolation.choices, ["main", "persistent", "ephemeral"]);
+  const frame = (columns: number) =>
+    renderToString(
+      <ConfigView
+        draft={gitConfig}
+        fields={fields}
+        fieldIndex={fieldIndex}
+        editing={{
+          key: "isolated_database",
+          value: "persistent",
+          suggestionValue: null,
+        }}
+        hostInfo={null}
+        columns={columns}
+        rows={4}
+      />,
+      { columns },
+    );
+  assert.match(frame(52), /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/);
+  assert.match(frame(42), /Postgres DB\n› ○ Shared  ● Persistent  ○ Ephemeral/);
   const draft = { name: "example", config: gitConfig };
   assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
   const isolated = updateProfileField(draft, isolation, "ephemeral");
@@ -136,6 +211,7 @@ test("shows backend recovery controls in a dedicated view", () => {
         },
         instances: [],
       }}
+      dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
       message="Backend restarted (pid 123)."
     />,
   );
@@ -146,14 +222,8 @@ test("shows backend recovery controls in a dedicated view", () => {
   assert.match(frame, /:backend clean-stop/);
   assert.match(frame, /:backend restart/);
   assert.match(frame, /:backend databases/);
-  assert.match(
-    frame,
-    /leaves managed workers and PrairieLearn processes running/,
-  );
-  assert.match(
-    frame,
-    /stops all managed processes and the backend, then exits/,
-  );
+  assert.match(frame, /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
+  assert.match(frame, /Kill preserves runs · Clean stop stops runs and exits/);
   assert.match(frame, /Backend restarted/);
 });
 
@@ -265,92 +335,67 @@ test("removes the user-home prefix from the titlebar", () => {
   );
 });
 
-test("hides configuration diagnostics until their field is highlighted", () => {
+test("keeps host dependency and network diagnostics out of the config fields", () => {
   const fields = configFields(gitConfig);
   const view = render(
     <ConfigView
       draft={gitConfig}
       fields={fields}
-      fieldIndex={0}
+      fieldIndex={fields.findIndex(({ key }) => key === "force_rebuild")}
       editing={null}
       hostInfo={{
         internetAvailable: true,
-        currentBranch: "main",
-        localBranches: ["main", "feature"],
+        dependencies: { git: true, docker: true, pnpm: true, uv: true },
       }}
     />,
   );
   const frame = view.lastFrame() ?? "";
-  assert.match(frame, /Configuration · Enter edit/);
-  assert.match(frame, /PrairieLearn path: \/PrairieLearn/);
-  assert.doesNotMatch(frame, /Network:/);
-  assert.doesNotMatch(frame, /Dependencies:/);
-  assert.doesNotMatch(frame, /Current branch:/);
-  assert.doesNotMatch(frame, /Available branches:/);
+  assert.match(frame, /Configuration · Space toggle/);
+  assert.match(frame, /› Always run make deps: ✗/);
+  assert.doesNotMatch(frame, /Network|Dependencies|Offline/);
 });
 
-test("shows only the diagnostic relevant to the highlighted configuration field", () => {
+test("keeps the offline note visible as the config fields scroll", () => {
   const fields = configFields(gitConfig);
-  const hostInfo = {
-    internetAvailable: true,
-    dependencies: { git: true, docker: true, pnpm: true, uv: true },
-    currentBranch: "main",
-    localBranches: ["main", "feature"],
+  const props = {
+    draft: { ...gitConfig, local_only: false },
+    fields,
+    editing: null,
+    hostInfo: { internetAvailable: false },
+    rows: 3,
   };
   const view = render(
     <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={1}
-      editing={null}
-      hostInfo={hostInfo}
+      {...props}
+      fieldIndex={fields.findIndex(({ key }) => key === "path")}
     />,
   );
 
-  assert.match(view.lastFrame() ?? "", /Current branch: main/);
-  assert.match(view.lastFrame() ?? "", /Available branches: main, feature/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /Network:|Dependencies:/);
+  assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
+  assert.match(view.lastFrame() ?? "", /› PrairieLearn path/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /Git updates/);
 
   view.rerender(
     <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={4}
-      editing={null}
-      hostInfo={hostInfo}
+      {...props}
+      fieldIndex={fields.findIndex(({ key }) => key === "git_updates")}
     />,
   );
+  assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
   assert.match(
     view.lastFrame() ?? "",
-    /Dependencies: git:ok docker:ok pnpm:ok uv:ok/,
+    /› Git updates: ○ Watch  ○ Pull once  ● Local only/,
   );
-  assert.doesNotMatch(
-    view.lastFrame() ?? "",
-    /Network:|Current branch:|Available branches:/,
-  );
-
-  view.rerender(
-    <ConfigView
-      draft={gitConfig}
-      fields={fields}
-      fieldIndex={5}
-      editing={null}
-      hostInfo={hostInfo}
-    />,
-  );
-  assert.match(view.lastFrame() ?? "", /Network: online/);
-  assert.doesNotMatch(
-    view.lastFrame() ?? "",
-    /Dependencies:|Current branch:|Available branches:/,
-  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /Space cycle/);
 });
 
-test("shows Docker image details only while the image field is highlighted", () => {
+test("shows the Docker image update date inline for the current or previewed tag", () => {
   const fields = configFields(dockerConfig);
   const hostInfo = {
     internetAvailable: true,
     dockerImages: [
-      { tag: "us-prod-live", updatedAt: "2026-10-26T12:00:00.000Z" },
+      { tag: "us-prod-live" as const, updatedAt: "2026-10-26T12:00:00.000Z" },
+      { tag: "latest" as const, updatedAt: "2026-10-23T12:00:00.000Z" },
     ],
   };
   const view = render(
@@ -362,30 +407,33 @@ test("shows Docker image details only while the image field is highlighted", () 
       hostInfo={hostInfo}
     />,
   );
-  assert.doesNotMatch(view.lastFrame() ?? "", /Images:/);
+  assert.match(
+    view.lastFrame() ?? "",
+    /Image: us-prod-live · updated 2026-10-26/,
+  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-23/);
 
   view.rerender(
     <ConfigView
       draft={dockerConfig}
       fields={fields}
-      fieldIndex={1}
-      editing={null}
+      fieldIndex={fields.findIndex(({ key }) => key === "image")}
+      editing={{ key: "image", value: "latest", suggestionValue: null }}
       hostInfo={hostInfo}
     />,
   );
-  assert.match(view.lastFrame() ?? "", /Images: us-prod-live \(2026-10-26\)/);
+  assert.match(view.lastFrame() ?? "", /› Image: latest█ · updated 2026-10-23/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-26/);
 });
 
 test("summarizes an active run on one line and prioritizes database isolation", () => {
   assert.equal(
-    renderToString(
-      <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
-      { columns: 80 },
-    ),
-    "db main · git main · ✓ local only",
+    renderToString(<RunConfigBar config={gitConfig} />, { columns: 80 }),
+    "db shared · git main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
+    local_only: false,
     branch: "a-branch-name-that-is-too-long-for-the-config-bar",
     isolated_database: "persistent" as const,
   };
@@ -395,7 +443,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
-    "db main · ⊙ git · ✓ local only",
+    "db shared · git · ✓ local only",
   );
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),
@@ -409,7 +457,7 @@ test("offers repository branches while editing the branch field", () => {
     <ConfigView
       draft={{ ...gitConfig, branch: null }}
       fields={fields}
-      fieldIndex={1}
+      fieldIndex={fields.findIndex(({ key }) => key === "branch")}
       editing={{ key: "branch", value: "feat", suggestionValue: null }}
       hostInfo={{
         currentBranch: "main",
@@ -421,15 +469,17 @@ test("offers repository branches while editing the branch field", () => {
   const frame = view.lastFrame() ?? "";
   assert.match(frame, /feature\/local · local/);
   assert.match(frame, /feature\/remote · origin/);
-  assert.match(frame, /Use “feat” as branch\/ref · custom/);
+  assert.match(frame, /Current checkout \(main\)/);
+  assert.match(frame, /Use “feat” as ref/);
 });
 
 test("offers directory autocomplete while editing path fields", () => {
+  const fields = configFields(gitConfig);
   const view = render(
     <ConfigView
       draft={gitConfig}
-      fields={configFields(gitConfig)}
-      fieldIndex={0}
+      fields={fields}
+      fieldIndex={fields.findIndex(({ key }) => key === "path")}
       editing={{
         key: "path",
         value: "/Users/example/Doc",
@@ -453,10 +503,11 @@ test("offers directory autocomplete while editing path fields", () => {
 });
 
 test("shows directory autocomplete progress and empty results", () => {
+  const fields = configFields(gitConfig);
   const props = {
     draft: gitConfig,
-    fields: configFields(gitConfig),
-    fieldIndex: 0,
+    fields,
+    fieldIndex: fields.findIndex(({ key }) => key === "path"),
     editing: {
       key: "path",
       value: "/Users/example/Doc",
@@ -478,23 +529,23 @@ test("filters and classifies branch autocomplete suggestions", () => {
     remoteBranches: ["shared", "release"],
   };
 
+  const current = { label: "Current checkout (main)", value: "" };
   assert.deepEqual(branchSuggestions(hostInfo, "rel"), [
+    current,
     { label: "release", value: "release", hint: "origin" },
-    { label: "Use “rel” as branch/ref", value: "rel", hint: "custom" },
+    { label: "Use “rel” as ref", value: "rel" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "origin/release"), [
+    current,
     { label: "release", value: "release", hint: "origin" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "main"), [
-    { label: "Current branch (main)", value: "", hint: "current" },
-    { label: "Use “main” as branch/ref", value: "main", hint: "custom" },
+    current,
+    { label: "main", value: "main", hint: "local" },
   ]);
   assert.deepEqual(branchSuggestions(hostInfo, "topic/new"), [
-    {
-      label: "Use “topic/new” as branch/ref",
-      value: "topic/new",
-      hint: "custom",
-    },
+    current,
+    { label: "Use “topic/new” as ref", value: "topic/new" },
   ]);
 });
 

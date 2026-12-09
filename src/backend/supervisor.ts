@@ -212,11 +212,16 @@ export class Supervisor {
       const name = this.parseInstanceName(input.name);
       const config = this.parseConfig(input.config);
       this.assertUniqueProfile(name, config, instance.id);
+      const updated = { ...instance, name, config };
+      if (config.mode !== instance.config.mode)
+        updated.alternateConfig = instance.config;
+      const instances = this.state.instances.map((candidate) =>
+        candidate === instance ? updated : candidate,
+      );
+      await this.dependencies.persistence.save({ ...this.state, instances });
+      this.state.instances = instances;
       this.cancelRestart(instance.id);
-      instance.name = name;
-      instance.config = config;
-      await this.dependencies.persistence.save(this.state);
-      return instanceStatus(instance);
+      return instanceStatus(updated);
     });
   }
 
