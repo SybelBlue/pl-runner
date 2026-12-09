@@ -28,17 +28,17 @@ test("Fish isolation completions are valid CLI arguments", async (t) => {
       .split("\n")
       .map((line) => line.split("\t")[0]);
   };
-  const modes = ["ephemeral", "off", "persistent"];
+  const modes = ["ephemeral", "main", "persistent"];
   assert.deepEqual(await complete("pl run --isolated-database "), modes);
   const withEquals = await complete("pl run --isolated-database=");
   assert.deepEqual(
     withEquals,
     modes.map((mode) => `--isolated-database=${mode}`),
   );
-  for (const arg of withEquals)
-    assert.ok(
-      modes.includes(parseArgs(["run", arg]).options.isolated_database),
-    );
+  assert.deepEqual(
+    withEquals.map((arg) => parseArgs(["run", arg]).options.isolated_database),
+    ["ephemeral", "off", "persistent"],
+  );
   const positionals = await complete("pl run ");
   assert.ok(positionals.every((value) => !modes.includes(value)));
   assert.ok(

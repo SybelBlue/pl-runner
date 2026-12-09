@@ -1,5 +1,10 @@
 import React from "react";
 import { Box, Text } from "ink";
+import {
+  DATABASE_ISOLATION_MODES,
+  databaseIsolationLabel,
+  parseDatabaseIsolation,
+} from "../core/database.js";
 import { resolvePath, type DirectorySuggestion } from "../system/path.js";
 import type { LaunchConfig } from "../core/types.js";
 import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
@@ -70,7 +75,9 @@ export function RunConfigBar({
       <Text wrap="truncate-end">
         {config.mode === "git" ? (
           <>
-            <Text color="yellow">DB {config.isolated_database}</Text>
+            <Text color="yellow">
+              db {databaseIsolationLabel(config.isolated_database)}
+            </Text>
             {" · "}
           </>
         ) : null}
@@ -284,7 +291,7 @@ export function configFields(config: LaunchConfig): ConfigField[] {
         label: "Isolated database",
         key: "isolated_database",
         kind: "choice",
-        choices: ["off", "persistent", "ephemeral"],
+        choices: [...DATABASE_ISOLATION_MODES],
       },
       {
         label: "Always run make deps",
@@ -338,6 +345,8 @@ export function displayProfileFieldValue(
 }
 
 function displayFieldValue(config: LaunchConfig, key: string): string {
+  if (key === "isolated_database" && config.mode === "git")
+    return databaseIsolationLabel(config.isolated_database);
   if (key === "watch_upstream" && config.mode === "git")
     return String(!config.no_watch_upstream);
   const value = (config as unknown as Record<string, unknown>)[key];
@@ -357,6 +366,12 @@ export function updateProfileField(
   if (field.kind === "readonly") return draft;
   if (field.key === "name") return { ...draft, name: value.trim() };
   if (config.mode === "git") {
+    if (field.key === "isolated_database") {
+      const mode = parseDatabaseIsolation(value);
+      return mode
+        ? { ...draft, config: { ...config, isolated_database: mode } }
+        : draft;
+    }
     if (field.key === "branch") {
       const branch = value.trim().replace(/^origin\//u, "");
       return { ...draft, config: { ...config, branch: branch || null } };

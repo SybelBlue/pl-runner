@@ -28,7 +28,11 @@ import type {
   SupervisorStatus,
 } from "../core/types.js";
 import { packageVersion } from "../system/version.js";
-import { formatDatabaseDetails } from "../core/database.js";
+import {
+  DATABASE_ISOLATION_MODES,
+  formatDatabaseDetails,
+  parseDatabaseIsolation,
+} from "../core/database.js";
 import { formatRunEvent } from "../worker/event-log.js";
 import type { DatabaseIsolation } from "../core/types.js";
 
@@ -686,9 +690,11 @@ function requirePort(option: string, args: string[]): number {
 }
 
 function requireDatabaseIsolation(value: string): DatabaseIsolation {
-  if (value === "off" || value === "persistent" || value === "ephemeral")
-    return value;
-  throw new Error("--isolated-database must be off, persistent, or ephemeral");
+  const mode = parseDatabaseIsolation(value);
+  if (mode) return mode;
+  throw new Error(
+    `--isolated-database must be one of ${DATABASE_ISOLATION_MODES.join(", ")}`,
+  );
 }
 
 function requireStream(value: string): "all" | "stdout" | "stderr" {
@@ -744,7 +750,7 @@ Run options:
   -l, --local-only
   -p, --path <path>
   --port <host-port>
-  --isolated-database [off|persistent|ephemeral] (bare flag: persistent)
+  --isolated-database [${DATABASE_ISOLATION_MODES.join("|")}] (bare flag: persistent)
   -w, --no-watch-upstream
   --allow-pull-failure
 

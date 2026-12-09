@@ -17,7 +17,9 @@ import {
   branchSuggestions,
   ConfigView,
   configFields,
+  displayProfileFieldValue,
   RunConfigBar,
+  updateProfileField,
 } from "../src/cli/tui-config.tsx";
 import type {
   LaunchConfig,
@@ -120,7 +122,7 @@ test("only enables restart while the instance is running", () => {
   }
 });
 
-test("exposes profile ports and optional Git database isolation", () => {
+test("exposes profile ports and displays the shared Git database as main", () => {
   assert.deepEqual(
     configFields(gitConfig)
       .slice(2, 4)
@@ -131,15 +133,15 @@ test("exposes profile ports and optional Git database isolation", () => {
     configFields(dockerConfig).some((field) => field.key === "port"),
     true,
   );
-  assert.deepEqual(
-    configFields(gitConfig).find((field) => field.key === "isolated_database"),
-    {
-      label: "Isolated database",
-      key: "isolated_database",
-      kind: "choice",
-      choices: ["off", "persistent", "ephemeral"],
-    },
+  const isolation = configFields(gitConfig).find(
+    (field) => field.key === "isolated_database",
   );
+  assert.ok(isolation);
+  assert.deepEqual(isolation.choices, ["main", "persistent", "ephemeral"]);
+  const draft = { name: "example", config: gitConfig };
+  assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
+  const isolated = updateProfileField(draft, isolation, "ephemeral");
+  assert.deepEqual(updateProfileField(isolated, isolation, "main"), draft);
 });
 
 test("shows backend recovery controls in a dedicated view", () => {
@@ -401,7 +403,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
       <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
       { columns: 80 },
     ),
-    "DB off · git · main · ✗ watch upstream · ✓ local only",
+    "db main · git · main · ✗ watch upstream · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
@@ -411,7 +413,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   const narrow = renderToString(<RunConfigBar config={longBranch} />, {
     columns: 32,
   });
-  assert.match(narrow, /^DB ephemeral · git · .*…$/);
+  assert.match(narrow, /^db ephemeral · git · .*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),
     "docker",

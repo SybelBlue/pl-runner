@@ -274,7 +274,7 @@ test("normalizes v3 profile and run isolation without losing database metadata",
     assert.equal(warnings.mock.calls.length, 4);
     assert.match(
       String(warnings.mock.calls[0]?.arguments[0]),
-      /invalid saved isolated_database.*using off/,
+      /invalid saved isolated_database.*using main/,
     );
   } finally {
     await fs.rm(directory, { recursive: true, force: true });

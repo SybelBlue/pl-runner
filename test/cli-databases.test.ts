@@ -145,7 +145,7 @@ test("backend databases prints lifetimes, filters JSON, and leaves a stopped bac
       /Main: prairielearn_main \(persistent; running\)/,
     );
     assert.match(output.join("\n"), /Legacy: unavailable/);
-    assert.match(output.join("\n"), /Shared: not managed/);
+    assert.match(output.join("\n"), /Shared: main \(shared; stopped\)/);
     assert.match(
       output.join("\n"),
       /prairielearn_failed_drop.*drop failed.*previous run previous-run/,

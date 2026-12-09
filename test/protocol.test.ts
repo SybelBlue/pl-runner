@@ -59,7 +59,7 @@ test("rejects malformed launch configurations", () => {
   );
 });
 
-test("validates database isolation modes and defaults to off", () => {
+test("accepts main as the shared database mode and keeps the wire value", () => {
   const config = {
     mode: "git",
     path: "/pl",
@@ -76,14 +76,14 @@ test("validates database isolation modes and defaults to off", () => {
       .isolated_database,
     "off",
   );
-  for (const mode of ["off", "persistent", "ephemeral"]) {
+  for (const mode of ["main", "off", "persistent", "ephemeral"]) {
     assert.equal(
       (
         launchConfigSchema.parse({ ...config, isolated_database: mode }) as {
           isolated_database: string;
         }
       ).isolated_database,
-      mode,
+      mode === "main" ? "off" : mode,
     );
   }
   for (const value of [true, false, "temporary", null]) {

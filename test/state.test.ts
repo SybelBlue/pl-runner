@@ -119,6 +119,7 @@ test("round trips all isolation modes and migrates legacy boolean YAML", () => {
   for (const [value, mode] of [
     ["true", "persistent"],
     ["false", "off"],
+    ["main", "off"],
     ["", "off"],
   ]) {
     const parsed = parseConfigYaml(

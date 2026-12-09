@@ -342,7 +342,7 @@ function savedDatabaseIsolation(value: unknown): DatabaseIsolation {
     return migrateDatabaseIsolation(value);
   } catch {
     console.warn(
-      "prairielearn: warning: invalid saved isolated_database value; using off",
+      "prairielearn: warning: invalid saved isolated_database value; using main",
     );
     return "off";
   }
