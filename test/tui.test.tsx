@@ -17,6 +17,7 @@ import {
   ConfigView,
   configFields,
   displayProfileFieldValue,
+  profileFields,
   RunConfigBar,
   updateProfileField,
 } from "../src/cli/tui-config.tsx";
@@ -101,40 +102,61 @@ test("only enables restart while the instance is running", () => {
   }
 });
 
-test("exposes profile ports and displays the database radio choices", () => {
+test("groups both profile modes into Profile, Runtime, and Source", () => {
   assert.deepEqual(
-    configFields(gitConfig)
-      .slice(2, 4)
-      .map((field) => field.key),
-    ["port", "isolated_database"],
+    profileFields(gitConfig).map(({ section, key }) => [section, key]),
+    [
+      ["Profile", "name"],
+      ["Profile", "mode"],
+      ["Runtime", "port"],
+      ["Runtime", "isolated_database"],
+      ["Source", "path"],
+      ["Source", "branch"],
+      ["Source", "local_only"],
+      ["Source", "watch_upstream"],
+      ["Source", "force_rebuild"],
+    ],
   );
-  assert.equal(
-    configFields(dockerConfig).some((field) => field.key === "port"),
-    true,
+  assert.deepEqual(
+    profileFields(dockerConfig).map(({ section, key }) => [section, key]),
+    [
+      ["Profile", "name"],
+      ["Profile", "mode"],
+      ["Runtime", "port"],
+      ["Runtime", "tmp_dir"],
+      ["Source", "course_path"],
+      ["Source", "image"],
+      ["Source", "local_only"],
+    ],
   );
-  const isolation = configFields(gitConfig).find(
-    (field) => field.key === "isolated_database",
-  );
+});
+
+test("shows all Postgres choices in wide and narrow config panes", () => {
+  const fields = configFields(gitConfig);
+  const fieldIndex = fields.findIndex(({ key }) => key === "isolated_database");
+  const isolation = fields[fieldIndex];
   assert.ok(isolation);
   assert.equal(isolation.kind, "radio");
   assert.deepEqual(isolation.choices, ["main", "persistent", "ephemeral"]);
-  assert.match(
+  const frame = (columns: number) =>
     renderToString(
       <ConfigView
         draft={gitConfig}
-        fields={configFields(gitConfig)}
-        fieldIndex={3}
+        fields={fields}
+        fieldIndex={fieldIndex}
         editing={{
           key: "isolated_database",
           value: "persistent",
           suggestionValue: null,
         }}
         hostInfo={null}
+        columns={columns}
+        rows={4}
       />,
-      { columns: 42 },
-    ),
-    /› DB: ○ Shared  ● Persistent  ○ Ephemeral/,
-  );
+      { columns },
+    );
+  assert.match(frame(52), /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/);
+  assert.match(frame(42), /Postgres DB\n› ○ Shared  ● Persistent  ○ Ephemeral/);
   const draft = { name: "example", config: gitConfig };
   assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
   const isolated = updateProfileField(draft, isolation, "ephemeral");
@@ -284,7 +306,7 @@ test("keeps host dependency and network diagnostics out of the config fields", (
     <ConfigView
       draft={gitConfig}
       fields={fields}
-      fieldIndex={4}
+      fieldIndex={fields.findIndex(({ key }) => key === "force_rebuild")}
       editing={null}
       hostInfo={{
         internetAvailable: true,
@@ -307,19 +329,29 @@ test("keeps the offline note visible as the config fields scroll", () => {
     hostInfo: { internetAvailable: false },
     rows: 3,
   };
-  const view = render(<ConfigView {...props} fieldIndex={0} />);
+  const view = render(
+    <ConfigView
+      {...props}
+      fieldIndex={fields.findIndex(({ key }) => key === "path")}
+    />,
+  );
 
   assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
   assert.match(view.lastFrame() ?? "", /› PrairieLearn path/);
   assert.doesNotMatch(view.lastFrame() ?? "", /Local checkout only/);
 
-  view.rerender(<ConfigView {...props} fieldIndex={5} />);
+  view.rerender(
+    <ConfigView
+      {...props}
+      fieldIndex={fields.findIndex(({ key }) => key === "local_only")}
+    />,
+  );
   assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
   assert.match(view.lastFrame() ?? "", /› Local checkout only: ✗/);
   assert.doesNotMatch(view.lastFrame() ?? "", /Space toggle/);
 });
 
-test("shows Docker image details only while the image field is highlighted", () => {
+test("shows the Docker image update date inline for the current or previewed tag", () => {
   const fields = configFields(dockerConfig);
   const hostInfo = {
     internetAvailable: true,
@@ -337,19 +369,23 @@ test("shows Docker image details only while the image field is highlighted", () 
       hostInfo={hostInfo}
     />,
   );
-  assert.doesNotMatch(view.lastFrame() ?? "", /Image updated/);
+  assert.match(
+    view.lastFrame() ?? "",
+    /Image: us-prod-live · updated 2026-10-26/,
+  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-23/);
 
   view.rerender(
     <ConfigView
       draft={dockerConfig}
       fields={fields}
-      fieldIndex={1}
-      editing={null}
+      fieldIndex={fields.findIndex(({ key }) => key === "image")}
+      editing={{ key: "image", value: "latest", suggestionValue: null }}
       hostInfo={hostInfo}
     />,
   );
-  assert.match(view.lastFrame() ?? "", /Image updated 2026-10-26/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-23/);
+  assert.match(view.lastFrame() ?? "", /› Image: latest█ · updated 2026-10-23/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /2026-10-26/);
 });
 
 test("summarizes an active run on one line and prioritizes database isolation", () => {
@@ -385,7 +421,7 @@ test("offers repository branches while editing the branch field", () => {
     <ConfigView
       draft={{ ...gitConfig, branch: null }}
       fields={fields}
-      fieldIndex={1}
+      fieldIndex={fields.findIndex(({ key }) => key === "branch")}
       editing={{ key: "branch", value: "feat", suggestionValue: null }}
       hostInfo={{
         currentBranch: "main",
@@ -402,11 +438,12 @@ test("offers repository branches while editing the branch field", () => {
 });
 
 test("offers directory autocomplete while editing path fields", () => {
+  const fields = configFields(gitConfig);
   const view = render(
     <ConfigView
       draft={gitConfig}
-      fields={configFields(gitConfig)}
-      fieldIndex={0}
+      fields={fields}
+      fieldIndex={fields.findIndex(({ key }) => key === "path")}
       editing={{
         key: "path",
         value: "/Users/example/Doc",
@@ -430,10 +467,11 @@ test("offers directory autocomplete while editing path fields", () => {
 });
 
 test("shows directory autocomplete progress and empty results", () => {
+  const fields = configFields(gitConfig);
   const props = {
     draft: gitConfig,
-    fields: configFields(gitConfig),
-    fieldIndex: 0,
+    fields,
+    fieldIndex: fields.findIndex(({ key }) => key === "path"),
     editing: {
       key: "path",
       value: "/Users/example/Doc",

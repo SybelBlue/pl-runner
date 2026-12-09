@@ -89,6 +89,7 @@ type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
 const HOST_INSPECTION_INTERVAL = 5_000;
+const CONFIG_PANE_WIDTH = 52;
 const EMPTY_EVENTS: RunEvent[] = [];
 
 export async function launchTui(): Promise<void> {
@@ -221,9 +222,6 @@ export function App(): React.ReactElement {
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
     : Math.max(2, rows - 4);
-  const configRows = splitWorkspace
-    ? workspaceRows
-    : Math.max(0, Math.min(workspaceRows - 2, Math.ceil(workspaceRows / 2)));
   const logRows = Math.max(1, logWindow.clientHeight);
   const events = tail && tail.runId === run?.runId ? tail.events : EMPTY_EVENTS;
   const maxLogOffset = Math.max(0, events.length - logRows);
@@ -1112,9 +1110,9 @@ export function App(): React.ReactElement {
               <RunConfigBar config={draft.config} />
             ) : (
               <Box
-                width={splitWorkspace ? 42 : undefined}
+                width={splitWorkspace ? CONFIG_PANE_WIDTH : undefined}
                 marginRight={splitWorkspace ? 2 : 0}
-                height={splitWorkspace ? undefined : configRows}
+                maxHeight={workspaceRows}
                 flexShrink={0}
                 flexDirection="column"
                 overflow="hidden"
@@ -1133,7 +1131,8 @@ export function App(): React.ReactElement {
                   )}
                   directorySuggestionsError={directoryMatches?.error}
                   saving={save?.state === "saving"}
-                  rows={configRows}
+                  columns={splitWorkspace ? CONFIG_PANE_WIDTH : columns}
+                  rows={workspaceRows}
                 />
               </Box>
             )}

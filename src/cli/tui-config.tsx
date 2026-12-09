@@ -13,6 +13,7 @@ import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
 type ConfigField = {
   label: string;
   key: string;
+  section: "Profile" | "Runtime" | "Source";
 } & (
   | { kind: "text" | "directory" | "boolean" }
   | {
@@ -21,6 +22,10 @@ type ConfigField = {
       choiceLabels?: Record<string, string>;
     }
 );
+
+type ConfigRow =
+  | { heading: string; indented?: boolean }
+  | { field: ConfigField; showLabel: boolean };
 
 export type EditingField = {
   key: string;
@@ -118,6 +123,7 @@ export function ConfigView({
   directorySuggestionsLoading,
   directorySuggestionsError,
   saving,
+  columns = Infinity,
   rows = Infinity,
 }: {
   name?: string;
@@ -131,6 +137,7 @@ export function ConfigView({
   directorySuggestionsLoading?: boolean;
   directorySuggestionsError?: string | null;
   saving?: boolean;
+  columns?: number;
   rows?: number;
 }): React.ReactElement {
   const field = fields[fieldIndex];
@@ -216,19 +223,30 @@ export function ConfigView({
         {hint}
       </Text>,
     );
-  } else {
-    const detail = configDetail(draft, field, hostInfo);
-    if (detail)
-      details.push(
-        <Text key="detail" wrap="truncate-end" dimColor>
-          {detail}
-        </Text>,
-      );
   }
 
   const detailRows = Math.min(details.length, Math.max(0, contentRows - 2));
   const fieldRows = Math.max(0, contentRows - 1 - detailRows);
-  const start = windowStart(fields.length, fieldIndex, fieldRows);
+  const configRows = fields.flatMap((entry, index): ConfigRow[] => {
+    const sectionStarts = entry.section !== fields[index - 1]?.section;
+    const stackDatabase =
+      entry.key === "isolated_database" && columns < 50 && fieldRows > 1;
+    const rows: ConfigRow[] = [];
+    if (fieldRows > 1 && sectionStarts) rows.push({ heading: entry.section });
+    if (stackDatabase) rows.push({ heading: entry.label, indented: true });
+    rows.push({ field: entry, showLabel: !stackDatabase });
+    return rows;
+  });
+  const focusedRow = configRows.findIndex(
+    (row) => "field" in row && row.field === field,
+  );
+  const start = windowStart(configRows.length, focusedRow, fieldRows);
+  const visibleRows = configRows.slice(start, start + fieldRows);
+  while (
+    visibleRows.length &&
+    "heading" in visibleRows[visibleRows.length - 1]!
+  )
+    visibleRows.pop();
   const profile = { name: name ?? "", config: draft };
   const action =
     localCheckoutLocked && field?.key === "local_only"
@@ -255,7 +273,20 @@ export function ConfigView({
           Offline · Git skips network updates
         </Text>
       ) : null}
-      {fields.slice(start, start + fieldRows).map((entry) => {
+      {visibleRows.map((row) => {
+        if ("heading" in row)
+          return (
+            <Text
+              key={row.heading}
+              wrap="truncate-end"
+              bold={!row.indented}
+              dimColor={!row.indented}
+            >
+              {row.indented ? "  " : ""}
+              {row.heading}
+            </Text>
+          );
+        const entry = row.field;
         const highlighted = entry === field;
         const locked = localCheckoutLocked && entry.key === "local_only";
         const color = locked ? "gray" : highlighted ? "cyan" : undefined;
@@ -263,6 +294,11 @@ export function ConfigView({
         let value = open
           ? editing.value
           : displayProfileFieldValue(profile, entry.key);
+        const imageUpdatedAt =
+          entry.key === "image"
+            ? hostInfo?.dockerImages?.find(({ tag }) => tag === value)
+                ?.updatedAt
+            : undefined;
         if (entry.kind === "boolean")
           value = !locked && value === "true" ? CHECK_MARK : "✗";
         else if (open && entry.kind !== "radio") value += "█";
@@ -275,14 +311,17 @@ export function ConfigView({
             <Box flexShrink={0}>
               <Text color={color}>
                 {highlighted ? "› " : "  "}
-                {entry.label}
-                {": "}
+                {row.showLabel ? `${entry.label}: ` : ""}
               </Text>
             </Box>
             <Box flexGrow={1} minWidth={0} overflow="hidden">
               <Text
                 color={entry.kind === "radio" ? undefined : color}
-                wrap={open ? "truncate-start" : "truncate-end"}
+                wrap={
+                  open && entry.kind !== "choice"
+                    ? "truncate-start"
+                    : "truncate-end"
+                }
               >
                 {entry.kind === "radio"
                   ? entry.choices.map((choice, index) => {
@@ -310,6 +349,12 @@ export function ConfigView({
                       );
                     })
                   : value}
+                {imageUpdatedAt ? (
+                  <Text color="gray">
+                    {" "}
+                    · updated {imageUpdatedAt.slice(0, 10)}
+                  </Text>
+                ) : null}
               </Text>
             </Box>
           </Box>
@@ -320,72 +365,85 @@ export function ConfigView({
   );
 }
 
-function configDetail(
-  config: LaunchConfig,
-  field: ConfigField | undefined,
-  host: Partial<HostInspection> | null,
-): string | undefined {
-  switch (field?.key) {
-    case "image": {
-      if (config.mode !== "docker") return;
-      const image = host?.dockerImages?.find(({ tag }) => tag === config.image);
-      if (image?.updatedAt)
-        return `Image updated ${image.updatedAt.slice(0, 10)}`;
-      return;
-    }
-    case "isolated_database":
-      if (config.mode !== "git") return;
-      switch (config.isolated_database) {
-        case "ephemeral":
-          return "PostgreSQL database dropped after run.";
-        case "persistent":
-          return "Reuses this profile’s PostgreSQL database.";
-        case "off":
-          return "Uses the shared PostgreSQL database.";
-      }
-  }
-}
-
 export function configFields(config: LaunchConfig): ConfigField[] {
   if (config.mode === "git") {
     return [
-      { label: "PrairieLearn path", key: "path", kind: "directory" },
-      { label: "Checkout", key: "branch", kind: "text" },
-      { label: "Host port", key: "port", kind: "text" },
+      { section: "Runtime", label: "Host port", key: "port", kind: "text" },
       {
-        label: "DB",
+        section: "Runtime",
+        label: "Postgres DB",
         key: "isolated_database",
         kind: "radio",
         choices: [...DATABASE_ISOLATION_MODES],
         choiceLabels: { main: "Shared" },
       },
       {
+        section: "Source",
+        label: "PrairieLearn path",
+        key: "path",
+        kind: "directory",
+      },
+      { section: "Source", label: "Checkout", key: "branch", kind: "text" },
+      {
+        section: "Source",
+        label: "Local checkout only",
+        key: "local_only",
+        kind: "boolean",
+      },
+      {
+        section: "Source",
+        label: "Watch upstream",
+        key: "watch_upstream",
+        kind: "boolean",
+      },
+      {
+        section: "Source",
         label: "Always run make deps",
         key: "force_rebuild",
         kind: "boolean",
       },
-      { label: "Local checkout only", key: "local_only", kind: "boolean" },
-      { label: "Watch upstream", key: "watch_upstream", kind: "boolean" },
     ];
   }
   return [
-    { label: "Course path", key: "course_path", kind: "directory" },
+    { section: "Runtime", label: "Host port", key: "port", kind: "text" },
     {
+      section: "Runtime",
+      label: "Jobs temp directory",
+      key: "tmp_dir",
+      kind: "directory",
+    },
+    {
+      section: "Source",
+      label: "Course path",
+      key: "course_path",
+      kind: "directory",
+    },
+    {
+      section: "Source",
       label: "Image",
       key: "image",
       kind: "choice",
       choices: ["us-prod-live", "latest"],
     },
-    { label: "Host port", key: "port", kind: "text" },
-    { label: "Jobs temp directory", key: "tmp_dir", kind: "directory" },
-    { label: "Local image only", key: "local_only", kind: "boolean" },
+    {
+      section: "Source",
+      label: "Local image only",
+      key: "local_only",
+      kind: "boolean",
+    },
   ];
 }
 
 export function profileFields(config: LaunchConfig): ConfigField[] {
   return [
-    { label: "Profile name", key: "name", kind: "text" },
-    { label: "Mode", key: "mode", kind: "radio", choices: ["git", "docker"] },
+    { section: "Profile", label: "Profile name", key: "name", kind: "text" },
+    {
+      section: "Profile",
+      label: "Mode",
+      key: "mode",
+      kind: "radio",
+      choices: ["git", "docker"],
+    },
     ...configFields(config),
   ];
 }

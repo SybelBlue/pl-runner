@@ -283,6 +283,15 @@ test(
 
       resize(64, 16);
       command("tab alpha");
+      await waitFor(/› Profile name: alpha/);
+      await waitFor(/Always run make deps: ✗/);
+      assert.match(
+        frame(),
+        /\nProfile\n[\s\S]*\nRuntime\n[\s\S]*Postgres DB[^\n]*\nSource\n[\s\S]*Always run make deps/,
+      );
+      assert.doesNotMatch(frame(), /Live logs/);
+
+      resize(64, 21);
       await waitFor(/Tail of run 0/);
       assert.match(frame(), /Profile name: alpha/);
       assert.match(frame(), /Configuration[\s\S]*Live logs · Following/);
@@ -344,7 +353,7 @@ test(
       );
       assert.deepEqual(status.instances[0]?.config, config);
 
-      key("\u001b[B");
+      key("\u001b[B".repeat(3));
       await waitFor(/› PrairieLearn path/);
       key("\r");
       await waitFor(/checkout · directory/);
@@ -400,19 +409,22 @@ test(
       );
 
       resize(104, 16);
-      key("\u001b[B".repeat(2));
-      await waitFor(/› DB: ● Shared  ○ Persistent  ○ Ephemeral/);
+      key("\u001b[A".repeat(2));
+      await waitFor(/› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/);
       assert.match(frame(), /Space cycle/);
       const databaseModes = [
         {
-          label: /› DB: ○ Shared  ● Persistent  ○ Ephemeral/,
+          label: /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/,
           value: "persistent",
         },
         {
-          label: /› DB: ○ Shared  ○ Persistent  ● Ephemeral/,
+          label: /› Postgres DB: ○ Shared  ○ Persistent  ● Ephemeral/,
           value: "ephemeral",
         },
-        { label: /› DB: ● Shared  ○ Persistent  ○ Ephemeral/, value: "off" },
+        {
+          label: /› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/,
+          value: "off",
+        },
       ];
       for (const [index, { label, value }] of databaseModes.entries()) {
         key(" ");
@@ -430,7 +442,7 @@ test(
       resize(64, 16);
 
       const beforeFlags = saveCount;
-      key("\u001b[B");
+      key("\u001b[B".repeat(5));
       await waitFor(/› Always run make deps: ✗/);
       key(" ");
       await waitFor(
@@ -443,8 +455,7 @@ test(
         (status.instances[0]?.config as GitLaunchConfig).force_rebuild,
         true,
       );
-      assert.match(frame(), /Local checkout only: ✓/);
-      key("\u001b[B".repeat(2));
+      key("\u001b[A");
       await waitFor(/› Watch upstream: ✗/);
       key(" ");
       await waitFor(
@@ -468,7 +479,7 @@ test(
 
       key(" ");
       key("\r");
-      key("\u001b[A".repeat(7));
+      key("\u001b[A".repeat(6));
       await waitFor(/› Profile name: alpha-edited/);
       assert.match(frame(), /Offline · Git skips network updates/);
       assert.doesNotMatch(frame(), /Dependencies/);
@@ -489,9 +500,9 @@ test(
           /› Profile name: alpha-edited/.test(frame()) &&
           !/Offline/.test(frame()),
       );
-      key("\u001b[B".repeat(7));
+      key("\u001b[B".repeat(6));
       await waitFor(/› Local checkout only: ✓/);
-      key("\u001b[A".repeat(7));
+      key("\u001b[A".repeat(6));
       await waitFor(/› Profile name: alpha-edited/);
 
       rejectSave = true;
