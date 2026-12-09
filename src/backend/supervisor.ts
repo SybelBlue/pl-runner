@@ -6,6 +6,7 @@ import { checkPreflightDependencies } from "../system/deps.js";
 import { dockerImageInfo, startDockerDaemon } from "../worker/docker.js";
 import { nodeEntrypoint } from "../system/entrypoint.js";
 import {
+  eventLogFile,
   omitDependencyPackageChanges,
   readEvents,
 } from "../worker/event-log.js";
@@ -43,7 +44,6 @@ import {
 import {
   clearTurboCache,
   deleteInstanceRuns,
-  eventLogFile,
   loadSupervisorState,
   loadWorkerState,
   pruneRunHistory,

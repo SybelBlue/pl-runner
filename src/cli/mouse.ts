@@ -5,11 +5,13 @@ const enableMouseTracking = "\u001B[?1000h\u001B[?1006h";
 const disableMouseTracking = "\u001B[?1006l\u001B[?1000l";
 const sgrMousePattern = /\u001B\[<(\d+);(\d+);(\d+)([Mm])/gu;
 
-export type MouseWheelEvent = {
-  direction: "up" | "down";
+type MousePosition = {
   x: number;
   y: number;
 };
+
+type MouseEvent = MousePosition &
+  ({ type: "click" } | { type: "wheel"; direction: "up" | "down" });
 
 export type MouseRegion = {
   left: number;
@@ -18,8 +20,8 @@ export type MouseRegion = {
   height: number;
 };
 
-export function createMouseWheelParser(): {
-  push: (chunk: string | Uint8Array) => MouseWheelEvent[];
+export function createMouseParser(): {
+  push: (chunk: string | Uint8Array) => MouseEvent[];
   reset: () => void;
 } {
   let pending = "";
@@ -28,7 +30,7 @@ export function createMouseWheelParser(): {
     push(chunk) {
       pending +=
         typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-      const events: MouseWheelEvent[] = [];
+      const events: MouseEvent[] = [];
       let match: RegExpExecArray | null;
       let consumedThrough = 0;
 
@@ -38,17 +40,16 @@ export function createMouseWheelParser(): {
         const button = Number(match[1]);
         const wheelDirection = button & 3;
         const isWheel = (button & 64) !== 0;
-        const isPress = match[4] === "M";
-        if (
-          isWheel &&
-          isPress &&
-          (wheelDirection === 0 || wheelDirection === 1)
-        ) {
+        if (match[4] !== "M") continue;
+        const position = { x: Number(match[2]), y: Number(match[3]) };
+        if (isWheel && (wheelDirection === 0 || wheelDirection === 1)) {
           events.push({
+            ...position,
+            type: "wheel",
             direction: wheelDirection === 0 ? "up" : "down",
-            x: Number(match[2]),
-            y: Number(match[3]),
           });
+        } else if (button === 0) {
+          events.push({ ...position, type: "click" });
         }
       }
 
@@ -62,7 +63,7 @@ export function createMouseWheelParser(): {
 }
 
 export function mouseEventIsInside(
-  event: MouseWheelEvent,
+  event: MousePosition,
   region: MouseRegion,
 ): boolean {
   // Terminal mouse coordinates are one-based; Ink layout coordinates are zero-based.
@@ -74,34 +75,56 @@ export function mouseEventIsInside(
   );
 }
 
-export function useMouseWheel(
-  onWheel: (event: MouseWheelEvent) => void,
-  options: { isActive?: boolean } = {},
-): void {
+export function useMouse(
+  onMouse: (event: MouseEvent) => void,
+): (callback: () => Promise<void>) => Promise<void> {
   const { stdin } = useStdin();
   const { stdout } = useStdout();
-  const onWheelRef = useRef(onWheel);
-  onWheelRef.current = onWheel;
+  const onMouseRef = useRef(onMouse);
+  onMouseRef.current = onMouse;
+  const setTracking = useRef<((enabled: boolean) => void) | null>(null);
 
   useEffect(() => {
     const inputIsTty = "isTTY" in stdin && Boolean(stdin.isTTY);
     const outputIsTty = "isTTY" in stdout && Boolean(stdout.isTTY);
-    if (options.isActive === false || !inputIsTty || !outputIsTty) return;
+    if (!inputIsTty || !outputIsTty) return;
 
-    const parser = createMouseWheelParser();
+    const parser = createMouseParser();
     const handleData = (chunk: unknown) => {
       if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) return;
-      for (const event of parser.push(chunk)) onWheelRef.current(event);
+      for (const event of parser.push(chunk)) onMouseRef.current(event);
     };
 
-    stdout.write(enableMouseTracking);
-    stdin.on("data", handleData);
-    return () => {
-      stdin.removeListener("data", handleData);
-      parser.reset();
-      stdout.write(disableMouseTracking);
+    let tracking = false;
+    const track = (enabled: boolean) => {
+      if (enabled === tracking) return;
+      tracking = enabled;
+      if (enabled) {
+        stdin.on("data", handleData);
+        stdout.write(enableMouseTracking);
+      } else {
+        stdin.removeListener("data", handleData);
+        parser.reset();
+        stdout.write(disableMouseTracking);
+      }
     };
-  }, [stdin, stdout, options.isActive]);
+    setTracking.current = track;
+    track(true);
+    return () => {
+      setTracking.current = null;
+      track(false);
+    };
+  }, [stdin, stdout]);
+
+  return async (callback) => {
+    const track = setTracking.current;
+    track?.(false);
+    try {
+      await callback();
+    } finally {
+      if (setTracking.current === track) track?.(true);
+    }
+  };
 }
 
 function possibleMousePrefix(input: string): string {

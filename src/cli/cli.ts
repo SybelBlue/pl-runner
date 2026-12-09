@@ -29,6 +29,7 @@ import type {
 } from "../core/types.js";
 import { packageVersion } from "../system/version.js";
 import { formatDatabaseDetails } from "../core/database.js";
+import { formatRunEvent } from "../worker/event-log.js";
 import type { DatabaseIsolation } from "../core/types.js";
 
 type Command =
@@ -654,8 +655,7 @@ function printControlResult(
 }
 
 function printEvent(event: RunEvent, json: boolean): void {
-  if (json) console.log(JSON.stringify(event));
-  else console.log(`[${event.phase}] ${event.source}: ${event.message}`);
+  console.log(json ? JSON.stringify(event) : formatRunEvent(event));
 }
 
 function printError(error: unknown, json: boolean): void {

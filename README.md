@@ -32,17 +32,15 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 
 ## Dashboard
 
-- `Left`/`Right`: switch named profiles
-- `n`: create a profile using the next free port
-- `Backspace`/`Delete`: delete a stopped profile and its retained logs after confirmation
-- `s`: start the selected profile
-- `x`: stop the selected instance
-- `r`: restart the selected running instance
-- `c`: configure the selected Git or Docker profile, or view an active run's configuration read-only
-- `b`: open backend controls. `c` clears the selected Git profile's shared build cache after confirmation, `d` toggles linked database details, `k` force-kills only the supervisor, `r` restarts it while preserving managed instances, and `x` stops all managed processes plus the backend and exits the manager for a clean version switch
-- arrow keys/PageUp/PageDown or the mouse wheel over the log pane: scroll logs
-- `End`: resume auto-follow
-- `q`: exit without stopping PrairieLearn
+Each profile has a tab with its configuration and live log tail. Click a tab or use Left/Right to select the adjacent profile. Use `:tab <name>` to jump directly.
+
+- Use Up/Down to select a config field, Enter to edit and save it, and Escape to cancel the edit. In path fields, Tab completes the highlighted directory. Active runs show their config read-only.
+- Use PageUp/PageDown or the mouse wheel over the logs to scroll. End resumes following. `:logs` opens a plain-text snapshot of the selected run’s full retained log in `$EDITOR`, `$VISUAL`, or `vi`. For editors that open a separate window, include a wait flag such as `EDITOR='code --wait'`.
+- `:new` creates a Git profile with the next free name and port. `:new docker` creates a Docker profile.
+- `:start`, `:stop`, and `:restart` control the selected instance. `:delete` removes a stopped profile and its logs after `:confirm`.
+- If autosave fails, correct the field, use `:retry-save`, or use `:revert` to discard the attempted change.
+- `:backend` opens the backend controls. Its subcommands are `databases`, `restart`, `kill`, `clean-stop`, and `clear-cache`. Use `:confirm` for a clean stop or cache clear, and `:back` to return to the profiles.
+- `:help` lists commands. `:q` exits while leaving managed instances running. `:q!` discards any failed local edits and exits.
 
 Configuration and runtime state live below `$XDG_STATE_HOME/prairielearn` (or `~/.local/state/prairielearn`). State schema v4 migrates v3 profiles in place at the historical `state-v3.json` path, so older builds reject the new schema instead of treating `off` as true. It also migrates v2 state and imports a valid legacy `last-config.yaml` without deleting either source. Previous boolean isolation settings migrate from `false` to `off` and `true` to `persistent`. Logs retain the active run and five completed runs per profile, with a 10 MiB cap per run. Deleting a profile does not delete its persistent PostgreSQL database.
 

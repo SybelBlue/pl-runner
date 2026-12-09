@@ -120,9 +120,11 @@ test(
       });
       view = render(<App />);
       await waitUntil(() => /backend connected/.test(view?.lastFrame() ?? ""));
-      view.stdin.write("b");
+      view.stdin.write(":backend");
+      view.stdin.write("\r");
       await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
-      view.stdin.write("d");
+      view.stdin.write(":backend databases");
+      view.stdin.write("\r");
       await waitUntil(() => {
         const frame = view?.lastFrame() ?? "";
         return (
@@ -145,9 +147,15 @@ test(
       assert.match(view.lastFrame() ?? "", /State: connected/);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write("x");
-      await waitUntil(() => /x confirm/.test(view?.lastFrame() ?? ""));
-      view.stdin.write("x");
+      view.stdin.write(":backend clean-stop");
+      view.stdin.write("\r");
+      await waitUntil(() =>
+        /Stop all managed instances and the backend.*:confirm/.test(
+          view?.lastFrame() ?? "",
+        ),
+      );
+      view.stdin.write(":confirm");
+      view.stdin.write("\r");
       await waitUntil(() =>
         /clean stop timed out/.test(view?.lastFrame() ?? ""),
       );
@@ -159,19 +167,29 @@ test(
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
-      view.stdin.write("c");
-      await waitUntil(() => /c confirm/.test(view?.lastFrame() ?? ""));
+      view.stdin.write(":backend clear-cache");
+      view.stdin.write("\r");
+      await waitUntil(() =>
+        /Clear the shared Turbo build cache.*:confirm/.test(
+          view?.lastFrame() ?? "",
+        ),
+      );
       assert.deepEqual(cacheRequests, []);
-      view.stdin.write("c");
+      view.stdin.write(":confirm");
+      view.stdin.write("\r");
       await waitUntil(() =>
         /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
       );
       assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
-      view.stdin.write("b");
-      await waitUntil(() => /⌫\/Del delete/.test(view?.lastFrame() ?? ""));
-      view.stdin.write("\u007f");
+      view.stdin.write(":back");
+      view.stdin.write("\r");
       await waitUntil(() =>
-        /persistent databases are kept/.test(view?.lastFrame() ?? ""),
+        /scratch · stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
+      );
+      view.stdin.write(":delete");
+      view.stdin.write("\r");
+      await waitUntil(() =>
+        /Persistent databases are kept/.test(view?.lastFrame() ?? ""),
       );
     } finally {
       view?.unmount();

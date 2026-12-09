@@ -5,7 +5,7 @@ import {
   missingDependencies,
 } from "../system/deps.js";
 import { launchDocker } from "./docker.js";
-import { EventLog, eventLogger } from "./event-log.js";
+import { EventLog, eventLogFile, eventLogger } from "./event-log.js";
 import {
   WORKER_PROTOCOL_VERSION,
   workerRequestSchema,
@@ -16,7 +16,7 @@ import {
   normalizeRunConfig,
   type LaunchControl,
 } from "./run.js";
-import { eventLogFile, saveWorkerState } from "../backend/store.js";
+import { saveWorkerState } from "../backend/store.js";
 import type {
   LaunchConfig,
   LifecycleState,
