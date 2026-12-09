@@ -34,6 +34,7 @@ Lifecycle and log commands accept `--instance <name>`. Without it, the CLI selec
 
 Each profile has a tab with its configuration and live log tail. Click a tab or use Left/Right to select the adjacent profile. Use `:tab <name>` to jump directly.
 
+- Press `:` to preview commands and short descriptions. Type to filter and use Up/Down to highlight a completion. Enter runs the highlighted command directly. Tab inserts it into the prompt for further editing. Space after `:backend` or `:tab` shows its argument completions.
 - Use Up/Down to select a config field, Enter to edit and save it, and Escape to cancel the edit. In path fields, Tab completes the highlighted directory. Active runs show their config read-only.
 - Use PageUp/PageDown or the mouse wheel over the logs to scroll. End resumes following. `:logs` opens a plain-text snapshot of the selected run’s full retained log in `$EDITOR`, `$VISUAL`, or `vi`. For editors that open a separate window, include a wait flag such as `EDITOR='code --wait'`.
 - `:new` creates a Git profile with the next free name and port. `:new docker` creates a Docker profile.

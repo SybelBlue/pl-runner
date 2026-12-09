@@ -26,6 +26,11 @@ import {
 import { mouseEventIsInside, useMouse } from "./mouse.js";
 import { openRunLog } from "./log-editor.js";
 import {
+  CommandCompletions,
+  completeCommand,
+  startOptions,
+} from "./tui-commands.js";
+import {
   ConfigView,
   branchSuggestions,
   defaultDockerConfig,
@@ -49,7 +54,6 @@ import {
 import {
   RemoteError,
   instanceNameSchema,
-  type BackendPayload,
   type HostInspection,
 } from "../core/protocol.js";
 import type { DOMElement } from "ink";
@@ -76,6 +80,8 @@ type ProfileEditor = EditingField & {
   instanceId: string;
   mode: LaunchConfig["mode"];
 };
+
+type CommandPrompt = { text: string; selectedIndex: number };
 
 const POLL_INTERVAL = 500;
 const EMPTY_EVENTS: RunEvent[] = [];
@@ -147,8 +153,8 @@ export function App(): React.ReactElement {
     error?: string;
   } | null>(null);
 
-  const [prompt, setPrompt] = useState<string | null>(null);
-  const commandInput = useRef<string | null>(null);
+  const [prompt, setPrompt] = useState<CommandPrompt | null>(null);
+  const commandInput = useRef<CommandPrompt | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
@@ -188,6 +194,7 @@ export function App(): React.ReactElement {
 
   const tabs = tabWindow(instances.length, selectedIndex, columns);
   const wide = columns >= 104;
+  const commandRows = Math.min(5, Math.floor((rows - 5) / 3));
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
     : Math.max(2, rows - 5);
@@ -737,7 +744,8 @@ export function App(): React.ReactElement {
     }
   };
 
-  const updatePrompt = (next: string | null) => {
+  const updatePrompt = (text: string | null, selectedIndex = 0) => {
+    const next = text === null ? null : { text, selectedIndex };
     commandInput.current = next;
     setPrompt(next);
   };
@@ -753,7 +761,7 @@ export function App(): React.ReactElement {
     (text) => {
       const input = text.replace(/[\u0000-\u001F\u007F]/g, "");
       if (commandInput.current !== null)
-        updatePrompt(commandInput.current + input);
+        updatePrompt(commandInput.current.text + input);
       else if (
         fieldEditor &&
         field?.kind !== "choice" &&
@@ -769,12 +777,30 @@ export function App(): React.ReactElement {
     const entered = commandInput.current;
     if (entered !== null) {
       if (key.escape) updatePrompt(null);
-      else if (key.return) {
-        updatePrompt(null);
-        void executeCommand(entered);
+      else if (key.return || key.upArrow || key.downArrow || key.tab) {
+        const choices =
+          commandRows > 0
+            ? completeCommand(entered.text, instances, Boolean(confirmation))
+            : [];
+        const index = Math.min(entered.selectedIndex, choices.length - 1);
+        const choice = choices[index];
+        if (key.return) {
+          updatePrompt(null);
+          void executeCommand(choice?.value ?? entered.text);
+        } else if (choice) {
+          if (key.tab) updatePrompt(choice.value);
+          else {
+            const direction = key.upArrow ? -1 : 1;
+            updatePrompt(
+              entered.text,
+              (index + direction + choices.length) % choices.length,
+            );
+          }
+        }
       } else if (key.backspace || key.delete)
-        updatePrompt(entered.slice(0, -1));
-      else if (!key.ctrl && !key.meta && input) updatePrompt(entered + input);
+        updatePrompt(entered.text.slice(0, -1));
+      else if (!key.ctrl && !key.meta && input)
+        updatePrompt(entered.text + input);
       return;
     }
 
@@ -1051,9 +1077,20 @@ export function App(): React.ReactElement {
           <Text color={confirmation ? "yellow" : "red"}>{feedback}</Text>
         </Box>
       ) : null}
+      {prompt !== null ? (
+        <CommandCompletions
+          completions={completeCommand(
+            prompt.text,
+            instances,
+            Boolean(confirmation),
+          )}
+          selectedIndex={prompt.selectedIndex}
+          rows={commandRows}
+        />
+      ) : null}
       <Box flexShrink={0} height={1}>
         {prompt !== null ? (
-          <Text wrap="truncate-start">:{prompt}█</Text>
+          <Text wrap="truncate-start">:{prompt.text}█</Text>
         ) : (
           <Text dimColor wrap="truncate-end">
             {editorBusy
@@ -1072,30 +1109,6 @@ export function App(): React.ReactElement {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function startOptions(
-  args: string,
-): Pick<
-  BackendPayload<"instance.start">,
-  "allowPullFailure" | "startDockerDaemon"
-> | null {
-  const options = args ? args.split(/\s+/u) : [];
-  if (
-    options.some(
-      (option) =>
-        option !== "--allow-pull-failure" && option !== "--start-docker-daemon",
-    )
-  )
-    return null;
-  return {
-    ...(options.includes("--allow-pull-failure")
-      ? { allowPullFailure: true }
-      : {}),
-    ...(options.includes("--start-docker-daemon")
-      ? { startDockerDaemon: true }
-      : {}),
-  };
 }
 
 function actionErrorMessage(error: {
@@ -1214,6 +1227,7 @@ function CommandHelp(): React.ReactElement {
       <Text>:retry-save · :revert · :q · :q!</Text>
       <Text>:backend [databases|restart|kill|clean-stop|clear-cache]</Text>
       <Text>:confirm confirms a pending action · Esc cancels</Text>
+      <Text dimColor>: shows completions · ↑/↓ select · Enter run</Text>
       <Text dimColor>←/→ tabs · ↑/↓ fields · Enter edit · Esc cancel edit</Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
     </Box>

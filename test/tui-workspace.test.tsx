@@ -43,7 +43,7 @@ test(
       "gamma",
       "delta",
       "epsilon",
-      "zeta",
+      "feature alternate",
       longName,
       "omega",
     ];
@@ -200,7 +200,31 @@ test(
       await waitFor(/epsilon.*›/);
       const tabStrip = () => frame().split("\n")[1] ?? "";
       assert.match(tabStrip(), /\[alpha\].*beta.*gamma.*delta.*epsilon.*›/);
-      command(`tab ${longName}`);
+
+      key(":");
+      await waitFor(/› :logs · Open retained logs in your editor/);
+      key("backend ");
+      await waitFor(/› databases · Toggle linked database details/);
+      key("\u001b[B");
+      await waitFor(/› restart · Restart the backend and preserve instances/);
+      key("\t");
+      await waitFor(/:backend restart█/);
+      assert.doesNotMatch(frame(), /Backend controls/);
+      key("\u001b");
+      await waitFor(/:logs open in editor/);
+
+      key(":ta");
+      await waitFor(/› :tab · Switch to a named profile/);
+      key("\t");
+      await waitFor(/:tab █/);
+      key("feature");
+      await waitFor(/› feature alternate · stopped/);
+      key("\u001b[B");
+      await waitFor(
+        /› feature branch with a deliberately long tab name · stopped/,
+      );
+      assert.match(frame(), /alpha · stopped/);
+      key("\r");
       await waitFor(/long tab name · stopped/);
       assert.match(tabStrip(), /‹/);
       key("\u001b[C");
