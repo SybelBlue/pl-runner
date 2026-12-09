@@ -194,7 +194,7 @@ export function App(): React.ReactElement {
       ? hostInspection.info
       : null;
   const internetAvailable = hostInspection?.info.internetAvailable;
-  const localCheckoutLocked =
+  const gitUpdatesLocked =
     config?.mode === "git" && internetAvailable === false;
   const fields = config && !active ? profileFields(config) : [];
   const field = fields[Math.min(fieldIndex, fields.length - 1)];
@@ -202,7 +202,7 @@ export function App(): React.ReactElement {
     !active &&
     editing?.instanceId === selected?.id &&
     editing?.mode === config?.mode &&
-    !(localCheckoutLocked && editing?.key === "local_only")
+    !(gitUpdatesLocked && editing?.key === "git_updates")
       ? editing
       : null;
   const editingDirectory = fieldEditor && field?.kind === "directory";
@@ -1005,7 +1005,7 @@ export function App(): React.ReactElement {
       if (
         pendingSaves.current.has(selected.id) ||
         profileActions.current.has(selected.id) ||
-        (localCheckoutLocked && field.key === "local_only")
+        (gitUpdatesLocked && field.key === "git_updates")
       )
         return;
       if (field.key === "mode" && space) {

@@ -281,7 +281,7 @@ test(
       key("\u001b[D");
       await waitFor(/omega · stopped/);
 
-      resize(64, 16);
+      resize(64, 15);
       command("tab alpha");
       await waitFor(/› Profile name: alpha/);
       await waitFor(/Always run make deps: ✗/);
@@ -442,7 +442,7 @@ test(
       resize(64, 16);
 
       const beforeFlags = saveCount;
-      key("\u001b[B".repeat(5));
+      key("\u001b[B".repeat(4));
       await waitFor(/› Always run make deps: ✗/);
       key(" ");
       await waitFor(
@@ -456,25 +456,34 @@ test(
         true,
       );
       key("\u001b[A");
-      await waitFor(/› Watch upstream: ✗/);
+      await waitFor(/› Git updates: ○ Watch  ○ Pull once  ● Local only/);
       key(" ");
       await waitFor(
         () =>
           saveCount === beforeFlags + 2 &&
-          /› Watch upstream: ✓/.test(frame()) &&
+          /› Git updates: ● Watch  ○ Pull once  ○ Local only/.test(frame()) &&
           !/Saving…/.test(frame()),
       );
-      assert.equal(
-        (status.instances[0]?.config as GitLaunchConfig).no_watch_upstream,
-        false,
+      const savedConfig = () => status.instances[0]?.config as GitLaunchConfig;
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, false);
+      key(" ");
+      await waitFor(
+        () =>
+          saveCount === beforeFlags + 3 &&
+          /› Git updates: ○ Watch  ● Pull once  ○ Local only/.test(frame()) &&
+          !/Saving…/.test(frame()),
       );
-      key("\u001b[A");
-      await waitFor(/› Local checkout only: ✓/);
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, true);
       key("\r");
       await waitFor(/↑\/↓ choose · Enter save/);
       internetAvailable = false;
       await waitFor(/Offline · Git skips network updates/, 7_000);
-      assert.match(frame(), /› Local checkout only: ✗/);
+      assert.match(
+        frame(),
+        /› Git updates: ○ Watch  ○ Pull once  ● Local only/,
+      );
       assert.doesNotMatch(frame(), /↑\/↓ choose · Enter save/);
 
       key(" ");
@@ -483,8 +492,9 @@ test(
       await waitFor(/› Profile name: alpha-edited/);
       assert.match(frame(), /Offline · Git skips network updates/);
       assert.doesNotMatch(frame(), /Dependencies/);
-      assert.equal(saveCount, beforeFlags + 2);
-      assert.equal(status.instances[0]?.config.local_only, true);
+      assert.equal(saveCount, beforeFlags + 3);
+      assert.equal(savedConfig().local_only, false);
+      assert.equal(savedConfig().no_watch_upstream, true);
 
       internetAvailable = true;
       const previousBackendInspections = backendInspections;
@@ -501,7 +511,7 @@ test(
           !/Offline/.test(frame()),
       );
       key("\u001b[B".repeat(6));
-      await waitFor(/› Local checkout only: ✓/);
+      await waitFor(/› Git updates: ○ Watch  ● Pull once  ○ Local only/);
       key("\u001b[A".repeat(6));
       await waitFor(/› Profile name: alpha-edited/);
 

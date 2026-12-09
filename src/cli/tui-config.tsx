@@ -7,7 +7,7 @@ import {
 } from "../core/database.js";
 import type { HostInspection } from "../core/protocol.js";
 import { resolvePath, type DirectorySuggestion } from "../system/path.js";
-import type { LaunchConfig } from "../core/types.js";
+import type { GitLaunchConfig, LaunchConfig } from "../core/types.js";
 import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
 
 type ConfigField = {
@@ -45,6 +45,18 @@ export type ProfileDraft = {
 };
 
 const CHECK_MARK = "✓";
+const GIT_UPDATE_CHOICES = ["watch", "pull once", "local only"] as const;
+
+function gitUpdateMode(
+  config: GitLaunchConfig,
+): (typeof GIT_UPDATE_CHOICES)[number] {
+  if (config.local_only) return "local only";
+  return config.no_watch_upstream ? "pull once" : "watch";
+}
+
+function choiceLabel(choice: string, labels?: Record<string, string>): string {
+  return labels?.[choice] ?? choice.charAt(0).toUpperCase() + choice.slice(1);
+}
 
 export function defaultGitConfig(port = 3000): LaunchConfig {
   return {
@@ -99,7 +111,7 @@ export function RunConfigBar({
           <>
             {" · "}
             <Text color="blue">
-              {config.no_watch_upstream ? "git" : "⊙ git"}
+              {gitUpdateMode(config) === "watch" ? "⊙ git" : "git"}
             </Text>
             {config.branch ? ` ${config.branch}` : ""}
             {items.length ? " · " : ""}
@@ -141,9 +153,8 @@ export function ConfigView({
   rows?: number;
 }): React.ReactElement {
   const field = fields[fieldIndex];
-  const localCheckoutLocked =
-    draft.mode === "git" && internetAvailable === false;
-  const contentRows = Math.max(0, rows - Number(localCheckoutLocked));
+  const gitUpdatesLocked = draft.mode === "git" && internetAvailable === false;
+  const contentRows = Math.max(0, rows - Number(gitUpdatesLocked));
   const editingDirectory = editing && field?.kind === "directory";
   const suggestions: Array<BranchSuggestion | DirectorySuggestion> =
     editing?.key === "branch"
@@ -229,12 +240,17 @@ export function ConfigView({
   const fieldRows = Math.max(0, contentRows - 1 - detailRows);
   const configRows = fields.flatMap((entry, index): ConfigRow[] => {
     const sectionStarts = entry.section !== fields[index - 1]?.section;
-    const stackDatabase =
-      entry.key === "isolated_database" && columns < 50 && fieldRows > 1;
+    let stackRadio = false;
+    if (entry.kind === "radio" && fieldRows > 1) {
+      const options = entry.choices
+        .map((choice) => `○ ${choiceLabel(choice, entry.choiceLabels)}`)
+        .join("  ");
+      stackRadio = `  ${entry.label}: ${options}`.length > columns;
+    }
     const rows: ConfigRow[] = [];
     if (fieldRows > 1 && sectionStarts) rows.push({ heading: entry.section });
-    if (stackDatabase) rows.push({ heading: entry.label, indented: true });
-    rows.push({ field: entry, showLabel: !stackDatabase });
+    if (stackRadio) rows.push({ heading: entry.label, indented: true });
+    rows.push({ field: entry, showLabel: !stackRadio });
     return rows;
   });
   const focusedRow = configRows.findIndex(
@@ -249,7 +265,7 @@ export function ConfigView({
     visibleRows.pop();
   const profile = { name: name ?? "", config: draft };
   const action =
-    localCheckoutLocked && field?.key === "local_only"
+    gitUpdatesLocked && field?.key === "git_updates"
       ? null
       : field?.kind === "radio" && field.choices.length > 2
         ? "Space cycle"
@@ -268,7 +284,7 @@ export function ConfigView({
           ) : null}
         </Text>
       ) : null}
-      {localCheckoutLocked ? (
+      {gitUpdatesLocked ? (
         <Text color="gray" wrap="truncate-end">
           Offline · Git skips network updates
         </Text>
@@ -288,8 +304,10 @@ export function ConfigView({
           );
         const entry = row.field;
         const highlighted = entry === field;
-        const locked = localCheckoutLocked && entry.key === "local_only";
+        const locked = gitUpdatesLocked && entry.key === "git_updates";
         const color = locked ? "gray" : highlighted ? "cyan" : undefined;
+        const selectionColor =
+          entry.key === "isolated_database" ? "yellow" : "cyan";
         const open = editing?.key === entry.key;
         let value = open
           ? editing.value
@@ -299,8 +317,9 @@ export function ConfigView({
             ? hostInfo?.dockerImages?.find(({ tag }) => tag === value)
                 ?.updatedAt
             : undefined;
-        if (entry.kind === "boolean")
-          value = !locked && value === "true" ? CHECK_MARK : "✗";
+        if (locked) value = "local only";
+        else if (entry.kind === "boolean")
+          value = value === "true" ? CHECK_MARK : "✗";
         else if (open && entry.kind !== "radio") value += "█";
         else if (entry.key === "branch")
           value = value
@@ -326,19 +345,17 @@ export function ConfigView({
                 {entry.kind === "radio"
                   ? entry.choices.map((choice, index) => {
                       const selected = choice === value;
-                      const label =
-                        entry.choiceLabels?.[choice] ??
-                        choice.charAt(0).toUpperCase() + choice.slice(1);
+                      const label = choiceLabel(choice, entry.choiceLabels);
                       return (
                         <React.Fragment key={choice}>
                           {index > 0 ? "  " : ""}
                           <Text
                             color={
-                              selected
-                                ? entry.key === "isolated_database"
-                                  ? "yellow"
-                                  : "cyan"
-                                : undefined
+                              locked
+                                ? "gray"
+                                : selected
+                                  ? selectionColor
+                                  : undefined
                             }
                             dimColor={!selected}
                           >
@@ -386,15 +403,10 @@ export function configFields(config: LaunchConfig): ConfigField[] {
       { section: "Source", label: "Checkout", key: "branch", kind: "text" },
       {
         section: "Source",
-        label: "Local checkout only",
-        key: "local_only",
-        kind: "boolean",
-      },
-      {
-        section: "Source",
-        label: "Watch upstream",
-        key: "watch_upstream",
-        kind: "boolean",
+        label: "Git updates",
+        key: "git_updates",
+        kind: "radio",
+        choices: [...GIT_UPDATE_CHOICES],
       },
       {
         section: "Source",
@@ -427,7 +439,7 @@ export function configFields(config: LaunchConfig): ConfigField[] {
     },
     {
       section: "Source",
-      label: "Local image only",
+      label: "Skip image pulls",
       key: "local_only",
       kind: "boolean",
     },
@@ -471,8 +483,8 @@ export function displayProfileFieldValue(
 function displayFieldValue(config: LaunchConfig, key: string): string {
   if (key === "isolated_database" && config.mode === "git")
     return databaseIsolationLabel(config.isolated_database);
-  if (key === "watch_upstream" && config.mode === "git")
-    return String(!config.no_watch_upstream);
+  if (key === "git_updates" && config.mode === "git")
+    return gitUpdateMode(config);
   const value = (config as unknown as Record<string, unknown>)[key];
   return value === null ? "" : String(value ?? "");
 }
@@ -501,11 +513,17 @@ export function updateProfileField(
       const branch = normalizeCheckoutRef(value);
       return { ...draft, config: { ...config, branch: branch || null } };
     }
-    if (field.key === "watch_upstream")
+    if (field.key === "git_updates") {
+      if (!GIT_UPDATE_CHOICES.some((choice) => choice === value)) return draft;
       return {
         ...draft,
-        config: { ...config, no_watch_upstream: value === "false" },
+        config: {
+          ...config,
+          local_only: value === "local only",
+          no_watch_upstream: value !== "watch",
+        },
       };
+    }
   }
   const fieldValue =
     field.key === "port"

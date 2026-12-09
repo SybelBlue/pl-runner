@@ -112,8 +112,7 @@ test("groups both profile modes into Profile, Runtime, and Source", () => {
       ["Runtime", "isolated_database"],
       ["Source", "path"],
       ["Source", "branch"],
-      ["Source", "local_only"],
-      ["Source", "watch_upstream"],
+      ["Source", "git_updates"],
       ["Source", "force_rebuild"],
     ],
   );
@@ -128,6 +127,42 @@ test("groups both profile modes into Profile, Runtime, and Source", () => {
       ["Source", "image"],
       ["Source", "local_only"],
     ],
+  );
+});
+
+test("maps the Git update radio choices to the existing profile flags", () => {
+  const fields = configFields(gitConfig);
+  const fieldIndex = fields.findIndex(({ key }) => key === "git_updates");
+  const updates = fields[fieldIndex]!;
+  const draft = { name: "example", config: gitConfig };
+  assert.equal(displayProfileFieldValue(draft, updates.key), "local only");
+
+  for (const [choice, localOnly, noWatch] of [
+    ["watch", false, false],
+    ["pull once", false, true],
+    ["local only", true, true],
+  ] as const) {
+    const updated = updateProfileField(draft, updates, choice);
+    assert.deepEqual(updated.config, {
+      ...gitConfig,
+      local_only: localOnly,
+      no_watch_upstream: noWatch,
+    });
+    assert.equal(displayProfileFieldValue(updated, updates.key), choice);
+  }
+  assert.match(
+    renderToString(
+      <ConfigView
+        draft={gitConfig}
+        fields={fields}
+        fieldIndex={fieldIndex}
+        editing={null}
+        hostInfo={null}
+        columns={42}
+      />,
+      { columns: 42 },
+    ),
+    /Git updates\n› ○ Watch  ○ Pull once  ● Local only/,
   );
 });
 
@@ -323,7 +358,7 @@ test("keeps host dependency and network diagnostics out of the config fields", (
 test("keeps the offline note visible as the config fields scroll", () => {
   const fields = configFields(gitConfig);
   const props = {
-    draft: gitConfig,
+    draft: { ...gitConfig, local_only: false },
     fields,
     editing: null,
     hostInfo: { internetAvailable: false },
@@ -338,17 +373,20 @@ test("keeps the offline note visible as the config fields scroll", () => {
 
   assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
   assert.match(view.lastFrame() ?? "", /› PrairieLearn path/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /Local checkout only/);
+  assert.doesNotMatch(view.lastFrame() ?? "", /Git updates/);
 
   view.rerender(
     <ConfigView
       {...props}
-      fieldIndex={fields.findIndex(({ key }) => key === "local_only")}
+      fieldIndex={fields.findIndex(({ key }) => key === "git_updates")}
     />,
   );
   assert.match(view.lastFrame() ?? "", /Offline · Git skips network updates/);
-  assert.match(view.lastFrame() ?? "", /› Local checkout only: ✗/);
-  assert.doesNotMatch(view.lastFrame() ?? "", /Space toggle/);
+  assert.match(
+    view.lastFrame() ?? "",
+    /› Git updates: ○ Watch  ○ Pull once  ● Local only/,
+  );
+  assert.doesNotMatch(view.lastFrame() ?? "", /Space cycle/);
 });
 
 test("shows the Docker image update date inline for the current or previewed tag", () => {
@@ -390,14 +428,12 @@ test("shows the Docker image update date inline for the current or previewed tag
 
 test("summarizes an active run on one line and prioritizes database isolation", () => {
   assert.equal(
-    renderToString(
-      <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
-      { columns: 80 },
-    ),
+    renderToString(<RunConfigBar config={gitConfig} />, { columns: 80 }),
     "db shared · git main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
+    local_only: false,
     branch: "a-branch-name-that-is-too-long-for-the-config-bar",
     isolated_database: "persistent" as const,
   };
@@ -407,7 +443,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
-    "db shared · ⊙ git · ✓ local only",
+    "db shared · git · ✓ local only",
   );
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),
