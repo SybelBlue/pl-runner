@@ -280,7 +280,7 @@ test(
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
         frame(),
-        /db main · ✗ watch upstream · git run-ref[^\n]*\nLive logs · Following/,
+        /db main · git run-ref[^\n]*\nLive logs · Following/,
       );
       assert.doesNotMatch(frame(), /\/run-snapshot|Configuration/);
       assert.match(frame(), /Tail of run 1/);

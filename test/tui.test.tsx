@@ -403,7 +403,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
       <RunConfigBar config={{ ...gitConfig, no_watch_upstream: true }} />,
       { columns: 80 },
     ),
-    "db main · ✗ watch upstream · git main · ✓ local only",
+    "db main · git main · ✓ local only",
   );
   const longBranch = {
     ...gitConfig,
@@ -413,10 +413,10 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   const narrow = renderToString(<RunConfigBar config={longBranch} />, {
     columns: 32,
   });
-  assert.match(narrow, /^db persistent · ✓ watch upstream/);
+  assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
-    "db main · ✓ watch upstream · git · ✓ local only",
+    "db main · ⊙ git · ✓ local only",
   );
   assert.equal(
     renderToString(<RunConfigBar config={dockerConfig} />),

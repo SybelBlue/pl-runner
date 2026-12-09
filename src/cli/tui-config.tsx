@@ -62,7 +62,6 @@ export function RunConfigBar({
 }): React.ReactElement {
   const items: string[] = [];
   if (config.mode === "git") {
-    items.push(config.branch ? `git ${config.branch}` : "git");
     if (config.force_rebuild) items.push("✓ make deps");
   } else {
     items.push("docker");
@@ -74,17 +73,22 @@ export function RunConfigBar({
     <Box height={1} flexShrink={0} overflow="hidden">
       {config.mode === "git" ? (
         <Box flexShrink={0}>
-          <Text>
-            <Text color="yellow">
-              db {databaseIsolationLabel(config.isolated_database)}
-            </Text>
-            {" · "}
-            {config.no_watch_upstream ? "✗" : "✓"} watch upstream
+          <Text color="yellow">
+            db {databaseIsolationLabel(config.isolated_database)}
           </Text>
         </Box>
       ) : null}
       <Text wrap="truncate-end">
-        {config.mode === "git" ? " · " : ""}
+        {config.mode === "git" ? (
+          <>
+            {" · "}
+            <Text color="blue">
+              {config.no_watch_upstream ? "git" : "⊙ git"}
+            </Text>
+            {config.branch ? ` ${config.branch}` : ""}
+            {items.length ? " · " : ""}
+          </>
+        ) : null}
         {items.join(" · ")}
       </Text>
     </Box>
