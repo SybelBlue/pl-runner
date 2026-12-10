@@ -152,12 +152,11 @@ test(
       view.stdin.write(":backend clean-stop");
       view.stdin.write("\r");
       await waitUntil(() =>
-        /Stop all managed instances and the backend.*:confirm/.test(
+        /Stop all managed instances and the backend\?[\s\S]*\[y\/N\]/.test(
           view?.lastFrame() ?? "",
         ),
       );
-      view.stdin.write(":confirm");
-      view.stdin.write("\r");
+      view.stdin.write("y");
       await waitUntil(() =>
         /clean stop timed out/.test(view?.lastFrame() ?? ""),
       );
@@ -172,13 +171,12 @@ test(
       view.stdin.write(":backend clear-cache");
       view.stdin.write("\r");
       await waitUntil(() =>
-        /Clear the shared Turbo build cache.*:confirm/.test(
+        /Clear the shared Turbo build cache[\s\S]*\[y\/N\]/.test(
           view?.lastFrame() ?? "",
         ),
       );
       assert.deepEqual(cacheRequests, []);
-      view.stdin.write(":confirm");
-      view.stdin.write("\r");
+      view.stdin.write("Y");
       await waitUntil(() =>
         /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
       );

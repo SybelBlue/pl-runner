@@ -105,7 +105,7 @@ test("only enables restart while the instance is running", () => {
 
 test("prefers exact shortcuts while keeping longer command matches", () => {
   const labels = (input: string) =>
-    completeCommand(input, [], false).map(({ label }) => label);
+    completeCommand(input, []).map(({ label }) => label);
 
   assert.deepEqual(labels("r"), [
     ":[r]un",
@@ -118,11 +118,12 @@ test("prefers exact shortcuts while keeping longer command matches", () => {
   assert.deepEqual(labels("st"), [":[r]un", ":[s]top"]);
   assert.deepEqual(labels("start"), [":[r]un"]);
   assert.deepEqual(labels("q"), [":q", ":q!"]);
+  assert.deepEqual(labels("confirm"), []);
 });
 
 test("offers the remaining run flags for each spelling", () => {
   for (const verb of ["run", "r", "start"]) {
-    const choices = completeCommand(`${verb} --allow-pull-failure `, [], false);
+    const choices = completeCommand(`${verb} --allow-pull-failure `, []);
     assert.deepEqual(
       choices.map(({ value }) => value),
       ["run --allow-pull-failure --start-docker-daemon"],

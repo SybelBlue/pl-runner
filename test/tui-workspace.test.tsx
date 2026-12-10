@@ -562,22 +562,27 @@ test(
       command("n docker");
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
-      command("delete");
-      await waitFor(/Delete “server-1”/);
-      key(":");
-      await waitFor(/:confirm · Confirm the pending action/);
-      assert.doesNotMatch(frame(), /:\[r\]un/);
-      key("r");
-      await waitFor(/:r█/);
-      key("\r");
-      await waitFor(
-        () => /Delete “server-1”/.test(frame()) && !frame().includes("█"),
-      );
+      const deletePrompt = /Delete “server-1”[\s\S]*\[y\/N\]/;
+      for (const cancel of ["\r", "n", "\u001b"]) {
+        command("delete");
+        await waitFor(deletePrompt);
+        key(":r");
+        key(cancel);
+        await waitFor(/:logs open in editor/);
+        assert.match(frame(), /server-1 · stopped/);
+      }
       assert.doesNotMatch(mutations.join(), /instance.delete/);
-      command("confirm");
+      command("delete");
+      await waitFor(deletePrompt);
+      key("y");
+      key("y");
       await waitFor(/alpha-edited-retry · stopped/);
       assert.equal(status.instances.length, names.length);
       assert.equal(starts.length, 1);
+      assert.equal(
+        mutations.filter((type) => type === "instance.delete").length,
+        1,
+      );
 
       command("t beta");
       await waitFor(/beta · running/);

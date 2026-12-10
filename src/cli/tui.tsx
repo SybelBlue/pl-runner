@@ -87,6 +87,7 @@ type ProfileEditor = EditingField & {
 };
 
 type CommandPrompt = { text: string; selectedValue: string | null };
+type InputPrompt = CommandPrompt | Confirmation;
 type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
@@ -162,9 +163,11 @@ export function App(): React.ReactElement {
     error?: string;
   } | null>(null);
 
-  const [prompt, setPrompt] = useState<CommandPrompt | null>(null);
-  const commandInput = useRef<CommandPrompt | null>(null);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [inputPrompt, setInputPrompt] = useState<InputPrompt | null>(null);
+  const promptInput = useRef<InputPrompt | null>(null);
+  const prompt = inputPrompt && "text" in inputPrompt ? inputPrompt : null;
+  const confirmation =
+    inputPrompt && "action" in inputPrompt ? inputPrompt : null;
   const [showHelp, setShowHelp] = useState(false);
   const [showBackend, setShowBackend] = useState(false);
   const [backendBusy, setBackendBusy] = useState(false);
@@ -425,11 +428,7 @@ export function App(): React.ReactElement {
   };
 
   const mouseNavigationEnabled =
-    prompt === null &&
-    !fieldEditor &&
-    !confirmation &&
-    !editorBusy &&
-    !backendBusy;
+    inputPrompt === null && !fieldEditor && !editorBusy && !backendBusy;
   const withMousePaused = useMouse((event) => {
     if (!mouseNavigationEnabled) return;
     if (
@@ -626,6 +625,42 @@ export function App(): React.ReactElement {
     }
   };
 
+  const updateInputPrompt = (next: InputPrompt | null) => {
+    promptInput.current = next;
+    setInputPrompt(next);
+  };
+
+  const executeConfirmation = async (confirmed: Confirmation) => {
+    try {
+      if (confirmed.action === "delete") {
+        const { instanceId } = confirmed;
+        if (pendingSaves.current.has(instanceId))
+          throw new Error("Wait for the profile save to finish.");
+        await perform(instanceId, async () => {
+          await requestBackend("instance.delete", { instanceId });
+          updateSave(instanceId);
+          setStatus(
+            (current) =>
+              current && {
+                ...current,
+                instances: current.instances.filter(
+                  ({ id }) => id !== instanceId,
+                ),
+              },
+          );
+        });
+      } else {
+        if (confirmed.action === "clean-stop") checkCanClose("clean-stop");
+        await controlBackend(
+          confirmed.action,
+          confirmed.action === "clear-cache" ? confirmed.instanceId : undefined,
+        );
+      }
+    } catch (error) {
+      setNotice(message(error));
+    }
+  };
+
   const executeCommand = async (input: string) => {
     const match = /^(\S+)(?:\s+(.*))?$/u.exec(input.trim());
     if (!match) return;
@@ -633,40 +668,6 @@ export function App(): React.ReactElement {
     const args = match[2] ?? "";
     setNotice(null);
     try {
-      if (confirmation && (verb !== "confirm" || args)) {
-        throw new Error("Use :confirm or Esc to cancel.");
-      }
-      if (verb === "confirm" && !args) {
-        if (!confirmation) throw new Error("There is no action to confirm.");
-        setConfirmation(null);
-        if (confirmation.action === "clean-stop") checkCanClose("clean-stop");
-        if (confirmation.action === "delete") {
-          const { instanceId } = confirmation;
-          if (pendingSaves.current.has(instanceId))
-            throw new Error("Wait for the profile save to finish.");
-          await perform(instanceId, async () => {
-            await requestBackend("instance.delete", { instanceId });
-            updateSave(instanceId);
-            setStatus(
-              (current) =>
-                current && {
-                  ...current,
-                  instances: current.instances.filter(
-                    ({ id }) => id !== instanceId,
-                  ),
-                },
-            );
-          });
-        } else {
-          await controlBackend(
-            confirmation.action,
-            confirmation.action === "clear-cache"
-              ? confirmation.instanceId
-              : undefined,
-          );
-        }
-        return;
-      }
       if ((verb === "q" || verb === "q!") && !args) {
         quit(verb === "q!");
         return;
@@ -709,7 +710,7 @@ export function App(): React.ReactElement {
               "Select a Git profile connected to the backend first.",
             );
           openBackend();
-          setConfirmation({
+          updateInputPrompt({
             action: "clear-cache",
             instanceId: selected.id,
             name: selected.name,
@@ -717,7 +718,7 @@ export function App(): React.ReactElement {
         } else if (args === "clean-stop") {
           checkCanClose("clean-stop");
           openBackend();
-          setConfirmation({ action: "clean-stop" });
+          updateInputPrompt({ action: "clean-stop" });
         } else if (args === "restart" || args === "kill") {
           if (pendingSaves.current.size || creating.current)
             throw new Error("Wait for profile saves to finish.");
@@ -782,7 +783,7 @@ export function App(): React.ReactElement {
         if (active) throw new Error("Stop the instance before deleting it.");
         if (pendingSaves.current.has(id))
           throw new Error("Wait for the profile save to finish.");
-        setConfirmation({
+        updateInputPrompt({
           action: "delete",
           instanceId: id,
           name: selected.name,
@@ -816,13 +817,8 @@ export function App(): React.ReactElement {
     }
   };
 
-  const updatePrompt = (
-    text: string | null,
-    selectedValue: string | null = null,
-  ) => {
-    const next = text === null ? null : { text, selectedValue };
-    commandInput.current = next;
-    setPrompt(next);
+  const updatePrompt = (text: string, selectedValue: string | null = null) => {
+    updateInputPrompt({ text, selectedValue });
   };
 
   const editValue = (value: string) => {
@@ -835,37 +831,48 @@ export function App(): React.ReactElement {
   usePaste(
     (text) => {
       const input = text.replace(/[\u0000-\u001F\u007F]/g, "");
-      if (commandInput.current !== null)
-        updatePrompt(commandInput.current.text + input);
-      else if (fieldEditor && field && !fieldChoices(field))
+      const entered = promptInput.current;
+      if (entered) {
+        if ("text" in entered) updatePrompt(entered.text + input);
+      } else if (fieldEditor && field && !fieldChoices(field))
         editValue(fieldEditor.value + input);
     },
-    { isActive: prompt !== null || fieldEditor !== null },
+    { isActive: !confirmation && (prompt !== null || fieldEditor !== null) },
   );
 
   useInput((rawInput, key) => {
     if (editorBusy) return;
     const input = stripMouseReports(rawInput);
     const space = input === " " && !key.ctrl && !key.meta;
+    const entered = promptInput.current;
+    const confirming = entered && "action" in entered;
     if (key.ctrl && input === "c") {
-      setConfirmation(null);
+      if (confirming) updateInputPrompt(null);
       quit();
       return;
     }
-    const entered = commandInput.current;
+    if (confirming) {
+      const answer = !key.ctrl && !key.meta ? input.toLowerCase() : "";
+      if (key.escape || key.return || answer === "n") {
+        updateInputPrompt(null);
+        setNotice(null);
+      } else if (answer === "y") {
+        updateInputPrompt(null);
+        void executeConfirmation(entered);
+      }
+      return;
+    }
     if (entered !== null) {
-      if (key.escape) updatePrompt(null);
+      if (key.escape) updateInputPrompt(null);
       else if (key.return || key.upArrow || key.downArrow || key.tab) {
         const choices =
-          commandRows > 0
-            ? completeCommand(entered.text, instances, Boolean(confirmation))
-            : [];
+          commandRows > 0 ? completeCommand(entered.text, instances) : [];
         const index = choices.findIndex(
           ({ value }) => value === entered.selectedValue,
         );
         const choice = choices[index];
         if (key.return) {
-          updatePrompt(null);
+          updateInputPrompt(null);
           void executeCommand(choice?.value ?? entered.text);
         } else if (choices.length) {
           if (key.tab) updatePrompt((choice ?? choices[0]!).value);
@@ -970,13 +977,6 @@ export function App(): React.ReactElement {
 
     if (!key.ctrl && !key.meta && input.startsWith(":")) {
       updatePrompt(input.slice(1));
-      return;
-    }
-    if (confirmation) {
-      if (key.escape) {
-        setConfirmation(null);
-        setNotice(null);
-      }
       return;
     }
     if (key.escape) {
@@ -1200,17 +1200,15 @@ export function App(): React.ReactElement {
       ) : null}
       {prompt !== null ? (
         <CommandCompletions
-          completions={completeCommand(
-            prompt.text,
-            instances,
-            Boolean(confirmation),
-          )}
+          completions={completeCommand(prompt.text, instances)}
           selectedValue={prompt.selectedValue}
           rows={commandRows}
         />
       ) : null}
       <Box flexShrink={0} height={1}>
-        {prompt !== null ? (
+        {confirmation ? (
+          <Text color="yellow">[y/N]</Text>
+        ) : prompt !== null ? (
           <Text wrap="truncate-start">:{prompt.text}█</Text>
         ) : (
           <Text dimColor wrap="truncate-end">
@@ -1251,13 +1249,11 @@ function actionErrorMessage(error: {
 }
 
 function confirmationMessage(confirmation: Confirmation): string {
-  const question =
-    confirmation.action === "delete"
-      ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
-      : confirmation.action === "clear-cache"
-        ? `Clear the shared Turbo build cache for “${confirmation.name}”?`
-        : "Stop all managed instances and the backend?";
-  return `${question} · :confirm · Esc cancel`;
+  return confirmation.action === "delete"
+    ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
+    : confirmation.action === "clear-cache"
+      ? `Clear the shared Turbo build cache for “${confirmation.name}”?`
+      : "Stop all managed instances and the backend?";
 }
 
 function logScrollOffset(
@@ -1364,7 +1360,7 @@ function CommandHelp(): React.ReactElement {
         {commandLabel("backend")}{" "}
         [databases|restart|kill|clean-stop|clear-cache]
       </Text>
-      <Text>:confirm confirms a pending action · Esc cancels</Text>
+      <Text>[y/N] · y confirms · n, Enter, or Esc cancels</Text>
       <Text dimColor>
         Brackets mark shortcuts · ↑/↓ select · Enter run · Tab complete
       </Text>

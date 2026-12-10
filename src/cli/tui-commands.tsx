@@ -51,11 +51,6 @@ const COMMANDS: CommandHint[] = [
   { name: "q!", hint: "Discard failed edits and quit" },
 ];
 
-const CONFIRM: CommandHint = {
-  name: "confirm",
-  hint: "Confirm the pending action",
-};
-
 const BACKEND_ACTIONS = [
   { name: "databases", hint: "Toggle linked database details" },
   { name: "restart", hint: "Restart the backend and preserve instances" },
@@ -116,14 +111,12 @@ export function commandLabel(name: string): string {
 export function completeCommand(
   input: string,
   profiles: InstanceStatus[],
-  confirming: boolean,
 ): CommandCompletion[] {
   const [, word = "", args] =
     /^(\S*)(?:\s+(.*))?$/u.exec(input.trimStart()) ?? [];
   const verb = word.toLocaleLowerCase();
   if (args === undefined) {
-    const commands = confirming ? [CONFIRM] : COMMANDS;
-    return matchingHints(commands, verb).map(
+    return matchingHints(COMMANDS, verb).map(
       ({ name, hint, hasArguments }) => ({
         label: commandLabel(name),
         value: hasArguments ? `${name} ` : name,
@@ -131,7 +124,6 @@ export function completeCommand(
       }),
     );
   }
-  if (confirming) return [];
 
   switch (resolveCommandVerb(verb)) {
     case "backend":
