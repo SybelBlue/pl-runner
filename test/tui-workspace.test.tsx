@@ -17,16 +17,18 @@ import type {
 import { runtimePaths } from "../src/system/paths.ts";
 
 test(
-  "navigates tabs with inline config, live logs, and per-profile autosave",
+  "navigates tabs with inline config, live logs, and per-profile saves",
   {
-    timeout: 15_000,
+    timeout: 20_000,
   },
   async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-tui-tabs-"));
     const checkout = path.join(directory, "checkout");
     await fs.mkdir(path.join(checkout, "child"), { recursive: true });
     const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
+    const previousState = process.env.PRAIRIELEARN_STATE_DIR;
     process.env.PRAIRIELEARN_RUNTIME_DIR = directory;
+    process.env.PRAIRIELEARN_STATE_DIR = path.join(directory, "state");
     const config: GitLaunchConfig = {
       mode: "git",
       path: path.join(directory, "check"),
@@ -87,7 +89,7 @@ test(
     };
     let finishSave: (() => void) | undefined;
     let saveCount = 0;
-    let rejectSave = false;
+    let rejectSaveFor: string | undefined;
     let internetAvailable = true;
     let backendInspections = 0;
     const mutations: string[] = [];
@@ -157,8 +159,8 @@ test(
             reply(instance);
           };
           if (saveCount === 1) finishSave = save;
-          else if (rejectSave) {
-            rejectSave = false;
+          else if (rejectSaveFor === payload.instanceId) {
+            rejectSaveFor = undefined;
             socket.end(
               `${JSON.stringify({
                 protocol: PROTOCOL_VERSION,
@@ -200,6 +202,16 @@ test(
     });
 
     let view: ReturnType<typeof render> | undefined;
+    let exited = false;
+    function Dashboard() {
+      React.useEffect(() => {
+        exited = false;
+        return () => {
+          exited = true;
+        };
+      }, []);
+      return <App />;
+    }
     const frame = () => view?.lastFrame() ?? "";
     const waitFor = async (
       condition: RegExp | (() => boolean),
@@ -221,7 +233,7 @@ test(
         server.once("error", reject);
         server.listen(runtimePaths().backendSocket, resolve);
       });
-      view = render(<App />);
+      view = render(<Dashboard />);
       const key = (input: string) => view!.stdin.write(input);
       const command = (input: string) => {
         key(`:${input}`);
@@ -238,7 +250,7 @@ test(
       await waitFor(/Tail of run 0/);
       resize(144, 28);
       await waitFor(/Configuration.*Live logs/);
-      assert.match(tabStrip(), /\[alpha\].*omega\s+\(backend\)\s*$/);
+      assert.match(tabStrip(), /\[alpha\].*omega\s+\(settings\)\s*$/);
       resize(80, 24);
       await waitFor(/epsilon.*›/);
       assert.match(tabStrip(), /\[alpha\].*beta.*gamma.*delta.*epsilon.*›/);
@@ -249,7 +261,7 @@ test(
       key(":b");
       await waitFor(/:\[b\]ackend · Open backend controls/);
       key("\u001b[A");
-      await waitFor(/› :back · Return from help or backend controls/);
+      await waitFor(/› :back · Return from help or settings/);
       key("\r");
       await waitFor(/Tail of run 0/);
 
@@ -286,13 +298,14 @@ test(
       key("\u001b[C");
       await waitFor(/omega · stopped/);
       key("\u001b[C");
-      await waitFor(/Backend controls\nState: connected/);
-      assert.match(tabStrip(), /omega\s+\[\(backend\)\]\s*$/);
+      await waitFor(/Backend controls · Running/);
+      assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
+      assert.match(frame(), /UI\nAuto-save · On/);
       key("\u001b[C");
       await waitFor(/Tail of run 0/);
       assert.match(tabStrip(), /\[alpha\]/);
       key("\u001b[D");
-      await waitFor(/Backend controls\nState: connected/);
+      await waitFor(/Backend controls · Running/);
       key("\u001b[D");
       await waitFor(/omega · stopped/);
 
@@ -530,7 +543,7 @@ test(
       key("\u001b[A".repeat(6));
       await waitFor(/› Profile name: alpha-edited/);
 
-      rejectSave = true;
+      rejectSaveFor = "0";
       key("\r");
       await waitFor(/alpha-edited█/);
       key("-retry");
@@ -589,6 +602,130 @@ test(
       command("s");
       await waitFor(() => stops.length === 1);
       assert.deepEqual(stops, ["1"]);
+
+      resize(120, 26);
+      command("settings");
+      await waitFor(/Auto-save · On/);
+      key(" ");
+      await waitFor(/Auto-save · Off/);
+      command("back");
+      await waitFor(/beta · running/);
+
+      const editName = async (saved: string, suffix: string) => {
+        command(`tab ${saved}`);
+        await waitFor(() => frame().includes(`› Profile name: ${saved}`));
+        key("\r");
+        await waitFor(/Enter apply · Esc cancel/);
+        key(suffix);
+        await waitFor(() => frame().includes(`${saved}${suffix}█`));
+        key("\r");
+        await waitFor(() =>
+          frame().includes(`› Profile name: ${saved}${suffix}`),
+        );
+      };
+      const beforeManual = saveCount;
+      await editName("alpha-edited-retry", "-manual");
+      await editName("gamma", "-manual");
+      assert.equal(saveCount, beforeManual);
+      command("tab alpha-edited-retry");
+      await waitFor(/› Profile name: alpha-edited-retry-manual/);
+      assert.match(tabStrip(), /gamma\+/);
+      assert.match(frame(), /:w write · :revert discard/);
+
+      const guardedExits = [":q", ":qa", "\u0003", "\u001b"];
+      for (const [index, input] of guardedExits.entries()) {
+        const target = index % 2 === 0 ? "gamma" : "alpha-edited-retry";
+        command(`tab ${target}`);
+        await waitFor(() =>
+          frame().includes(`› Profile name: ${target}-manual`),
+        );
+        if (input.startsWith(":")) command(input.slice(1));
+        else key(input);
+        await waitFor(
+          /Quit blocked by unsaved edits for “alpha-edited-retry”, “gamma”/,
+        );
+        assert.equal(exited, false);
+      }
+      command("backend clean-stop");
+      await waitFor(/Clean stop blocked by unsaved edits/);
+      command("run");
+      await waitFor(/Finish saving this profile with :w/);
+      assert.equal(starts.length, 1);
+
+      rejectSaveFor = "0";
+      command("w");
+      await waitFor(/The save was rejected · :w retry/);
+      assert.equal(status.instances[0]?.name, "alpha-edited-retry");
+      command("w");
+      await waitFor(/alpha-edited-retry-manual · stopped/);
+      assert.equal(status.instances[2]?.name, "gamma");
+      assert.equal(saveCount, beforeManual + 2);
+      command("w");
+      await waitFor(/No changes to write/);
+      assert.equal(saveCount, beforeManual + 2);
+
+      command("tab gamma");
+      await waitFor(/› Profile name: gamma-manual/);
+      key("\u001b[B");
+      await waitFor(/› Mode: ● Git  ○ Docker/);
+      key(" ");
+      await waitFor(/› Mode: ○ Git  ● Docker/);
+      assert.match(frame(), /Profile name: gamma-manual/);
+      key("\u001b[B".repeat(5));
+      await waitFor(/› Skip image pulls: ✗/);
+      key(" ");
+      await waitFor(/› Skip image pulls: ✓/);
+      key("\u001b[A".repeat(5));
+      await waitFor(/› Mode: ○ Git  ● Docker/);
+      key(" ");
+      await waitFor(/before switching modes with unsaved mode-specific edits/);
+      assert.match(frame(), /› Mode: ○ Git  ● Docker/);
+      command("revert");
+      await waitFor(/› Mode: ● Git  ○ Docker/);
+      assert.equal(saveCount, beforeManual + 2);
+
+      await editName("alpha-edited-retry-manual", "-flush");
+      await editName("gamma", "-flush");
+      rejectSaveFor = "0";
+      command("settings");
+      await waitFor(/Auto-save · Off/);
+      key("\r");
+      await waitFor(/Auto-save · On/);
+      await waitFor(() => saveCount === beforeManual + 4);
+      command("back");
+      await waitFor(/gamma-flush · stopped/);
+      command("tab alpha-edited-retry-manual");
+      await waitFor(/The save was rejected/);
+      command("retry-save");
+      await waitFor(/alpha-edited-retry-manual-flush · stopped/);
+
+      command("settings");
+      await waitFor(/Auto-save · On/);
+      key(" ");
+      await waitFor(/Auto-save · Off/);
+      await editName("gamma-flush", "-discard");
+      command("qa!");
+      await waitFor(() => exited);
+      assert.equal(status.instances[2]?.name, "gamma-flush");
+
+      view = render(<Dashboard />);
+      await waitFor(/alpha-edited-retry-manual-flush · stopped/);
+      command("settings");
+      await waitFor(/Auto-save · Off/);
+      const settingsFile = path.join(
+        runtimePaths().stateDir,
+        "dashboard-settings.json",
+      );
+      await fs.rm(settingsFile);
+      await fs.mkdir(settingsFile);
+      key(" ");
+      await waitFor(/Could not save Auto-save/);
+      assert.match(frame(), /Auto-save · Off/);
+      assert.deepEqual(await fs.readdir(runtimePaths().stateDir), [
+        "dashboard-settings.json",
+      ]);
+      command("q");
+      await waitFor(() => exited);
     } finally {
       finishSave?.();
       view?.unmount();
@@ -598,6 +735,9 @@ test(
       if (previousRuntime === undefined)
         delete process.env.PRAIRIELEARN_RUNTIME_DIR;
       else process.env.PRAIRIELEARN_RUNTIME_DIR = previousRuntime;
+      if (previousState === undefined)
+        delete process.env.PRAIRIELEARN_STATE_DIR;
+      else process.env.PRAIRIELEARN_STATE_DIR = previousState;
       await fs.rm(directory, { recursive: true, force: true });
     }
   },

@@ -114,10 +114,12 @@ test("prefers exact shortcuts while keeping longer command matches", () => {
     ":revert",
   ]);
   assert.deepEqual(labels("b"), [":[b]ackend", ":back"]);
-  assert.deepEqual(labels("s"), [":[s]top", ":[r]un"]);
+  assert.deepEqual(labels("s"), [":[s]top", ":[r]un", ":settings"]);
   assert.deepEqual(labels("st"), [":[r]un", ":[s]top"]);
   assert.deepEqual(labels("start"), [":[r]un"]);
-  assert.deepEqual(labels("q"), [":q", ":q!"]);
+  assert.deepEqual(labels("q"), [":q", ":qa", ":q!", ":qa!"]);
+  assert.deepEqual(labels("qa"), [":qa", ":qa!"]);
+  assert.deepEqual(labels("w"), [":w"]);
   assert.deepEqual(labels("confirm"), []);
 });
 
@@ -245,7 +247,7 @@ test("shows backend recovery controls in a dedicated view", () => {
     />,
   );
   const frame = view.lastFrame() ?? "";
-  assert.match(frame, /Backend controls/);
+  assert.match(frame, /^Backend controls · Running$/m);
   assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
   assert.match(frame, /:backend kill/);
   assert.match(frame, /:backend clean-stop/);
@@ -304,6 +306,7 @@ test("backend database details show run snapshots and refresh after reconnection
   );
   assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_run_a/);
   assert.match(view.lastFrame() ?? "", /backend not connected/);
+  assert.match(view.lastFrame() ?? "", /^Backend controls · Not connected$/m);
   view.rerender(
     <BackendView
       connected

@@ -7,7 +7,11 @@ import {
 } from "../core/database.js";
 import type { HostInspection } from "../core/protocol.js";
 import { resolvePath, type DirectorySuggestion } from "../system/path.js";
-import type { GitLaunchConfig, LaunchConfig } from "../core/types.js";
+import type {
+  GitLaunchConfig,
+  InstanceStatus,
+  LaunchConfig,
+} from "../core/types.js";
 import { DEFAULT_DOCKER_IMAGE_TAG } from "../worker/docker.js";
 
 type ConfigField = {
@@ -134,6 +138,7 @@ export function ConfigView({
   directorySuggestions = [],
   directorySuggestionsLoading,
   directorySuggestionsError,
+  autoSave = true,
   saving,
   columns = Infinity,
   rows = Infinity,
@@ -148,6 +153,7 @@ export function ConfigView({
   directorySuggestions?: DirectorySuggestion[];
   directorySuggestionsLoading?: boolean;
   directorySuggestionsError?: string | null;
+  autoSave?: boolean;
   saving?: boolean;
   columns?: number;
   rows?: number;
@@ -221,14 +227,15 @@ export function ConfigView({
         </Text>,
       );
     }
+    const commit = autoSave ? "Enter save" : "Enter apply";
     const hint =
       editing.key === "branch"
-        ? "Type ref · ↑/↓ choose · Tab · Enter save"
+        ? `Type ref · ↑/↓ choose · Tab · ${commit}`
         : editingDirectory
-          ? "↑/↓ choose · Tab complete · Enter save"
+          ? `↑/↓ choose · Tab complete · ${commit}`
           : field && fieldChoices(field)
-            ? "↑/↓ choose · Enter save · Esc cancel"
-            : "Enter save · Esc cancel";
+            ? `↑/↓ choose · ${commit} · Esc cancel`
+            : `${commit} · Esc cancel`;
     details.push(
       <Text key="edit" wrap="truncate-end" dimColor>
         {hint}
@@ -470,6 +477,17 @@ export function defaultDockerConfig(port = 3000): LaunchConfig {
     local_only: false,
     quiet: false,
   };
+}
+
+export function profileConfigForMode(
+  instance: InstanceStatus,
+  mode: LaunchConfig["mode"],
+): LaunchConfig {
+  const saved =
+    instance.config.mode === mode ? instance.config : instance.alternateConfig;
+  if (saved?.mode === mode) return saved;
+  const { port } = instance.config;
+  return mode === "git" ? defaultGitConfig(port) : defaultDockerConfig(port);
 }
 
 export function displayProfileFieldValue(

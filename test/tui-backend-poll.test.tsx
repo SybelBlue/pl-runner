@@ -17,7 +17,9 @@ test(
   async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-tui-db-"));
     const previousRuntime = process.env.PRAIRIELEARN_RUNTIME_DIR;
+    const previousState = process.env.PRAIRIELEARN_STATE_DIR;
     process.env.PRAIRIELEARN_RUNTIME_DIR = directory;
+    process.env.PRAIRIELEARN_STATE_DIR = path.join(directory, "state");
     const config: GitLaunchConfig = {
       mode: "git",
       path: "/pl",
@@ -142,11 +144,11 @@ test(
         return (
           polls >= 2 &&
           /prairielearn_scratch_test/.test(frame) &&
-          /State: connected/.test(frame) &&
+          /Backend controls · Running/.test(frame) &&
           !/transient status failure/.test(frame)
         );
       });
-      assert.match(view.lastFrame() ?? "", /State: connected/);
+      assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
       view.stdin.write(":backend clean-stop");
@@ -164,7 +166,7 @@ test(
       await waitUntil(
         () =>
           polls >= pollsAfterFailure + 2 &&
-          /State: connected/.test(view?.lastFrame() ?? ""),
+          /Backend controls · Running/.test(view?.lastFrame() ?? ""),
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
@@ -199,6 +201,9 @@ test(
       if (previousRuntime === undefined)
         delete process.env.PRAIRIELEARN_RUNTIME_DIR;
       else process.env.PRAIRIELEARN_RUNTIME_DIR = previousRuntime;
+      if (previousState === undefined)
+        delete process.env.PRAIRIELEARN_STATE_DIR;
+      else process.env.PRAIRIELEARN_STATE_DIR = previousState;
       await fs.rm(directory, { recursive: true, force: true });
     }
   },

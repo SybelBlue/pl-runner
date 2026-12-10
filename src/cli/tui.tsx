@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Box,
@@ -42,12 +43,14 @@ import {
   fieldChoices,
   normalizeCheckoutRef,
   normalizeClientConfig,
+  profileConfigForMode,
   profileFields,
   updateProfileField,
   windowStart,
   type EditingField,
   type ProfileDraft,
 } from "./tui-config.js";
+import { loadAutoSave, saveAutoSave } from "./tui-settings.js";
 import { formatDatabaseDetails } from "../core/database.js";
 import {
   completeDirectoryPath,
@@ -74,7 +77,7 @@ type LogColor = "cyan" | "green" | "yellow" | "red" | undefined;
 type BackendAction = "kill" | "restart" | "clean-stop" | "clear-cache";
 
 type ProfileSave = { draft: ProfileDraft } & (
-  { state: "saving" } | { state: "failed"; error: string }
+  { state: "dirty" | "saving" } | { state: "failed"; error: string }
 );
 
 type Confirmation =
@@ -94,6 +97,7 @@ const POLL_INTERVAL = 500;
 const HOST_INSPECTION_INTERVAL = 5_000;
 const CONFIG_PANE_WIDTH = 52;
 const EMPTY_EVENTS: RunEvent[] = [];
+const SAVE_MARKERS = { dirty: "+", saving: "…", failed: "!" };
 
 export async function launchTui(): Promise<void> {
   process.stdout.write(titlebarSequence(process.cwd()));
@@ -145,7 +149,7 @@ export function App(): React.ReactElement {
   const [saves, setSaves] = useState<Record<string, ProfileSave | undefined>>(
     {},
   );
-  const pendingSaves = useRef(new Set<string>());
+  const profileSaves = useRef(saves);
   const profileActions = useRef(new Set<string>());
   const creating = useRef(false);
   const [editorBusy, setEditorBusy] = useState(false);
@@ -169,7 +173,11 @@ export function App(): React.ReactElement {
   const confirmation =
     inputPrompt && "action" in inputPrompt ? inputPrompt : null;
   const [showHelp, setShowHelp] = useState(false);
-  const [showBackend, setShowBackend] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [autoSave, setAutoSave] = useState<boolean | null>(null);
+  const autoSaveMode = useRef<boolean | null>(null);
+  const savingSettings = useRef(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [backendBusy, setBackendBusy] = useState(false);
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -213,10 +221,10 @@ export function App(): React.ReactElement {
   const editingDirectory = fieldEditor && field?.kind === "directory";
   const directoryMatches =
     directoryResults?.value === fieldEditor?.value ? directoryResults : null;
-  const showingProfiles = !showBackend && !showHelp;
+  const showingProfiles = !showSettings && !showHelp;
 
   const tabs = [...instances, null];
-  const tabIndex = showBackend
+  const tabIndex = showSettings
     ? instances.length
     : selected
       ? selectedIndex
@@ -247,7 +255,25 @@ export function App(): React.ReactElement {
   };
 
   useEffect(() => {
-    if (showBackend && (backendBusy || backendPollingPaused)) return;
+    let cancelled = false;
+    void loadAutoSave()
+      .catch((error: unknown) => {
+        if (!cancelled)
+          setSettingsError(`Could not load Auto-save: ${message(error)}`);
+        return true;
+      })
+      .then((value) => {
+        if (cancelled) return;
+        autoSaveMode.current = value;
+        setAutoSave(value);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (showSettings && (backendBusy || backendPollingPaused)) return;
 
     const generation = pollGeneration.current;
     let cancelled = false;
@@ -257,7 +283,7 @@ export function App(): React.ReactElement {
       if (inFlight || !isCurrent()) return;
       inFlight = true;
       try {
-        const next = showBackend
+        const next = showSettings
           ? await requestBackend("backend.status", {}, { autoStart: false })
           : await requestBackend("status.get", {});
         if (!isCurrent()) return;
@@ -265,7 +291,7 @@ export function App(): React.ReactElement {
         setConnected(true);
         setPollError(null);
 
-        if (showBackend) return;
+        if (showSettings) return;
         const target =
           next.instances.find((instance) => instance.id === selectedId) ??
           next.instances[0];
@@ -303,7 +329,7 @@ export function App(): React.ReactElement {
     };
   }, [
     selectedId,
-    showBackend,
+    showSettings,
     backendBusy,
     backendPollingPaused,
     pollRevision,
@@ -311,7 +337,7 @@ export function App(): React.ReactElement {
 
   // Git inspection without a path returns the backend host diagnostics.
   const inspectionMode =
-    showBackend && !showHelp
+    showSettings && !showHelp
       ? "git"
       : showingProfiles && !active
         ? config?.mode
@@ -348,7 +374,7 @@ export function App(): React.ReactElement {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [inspectionMode, inspectionPath, showBackend, connected, backendBusy]);
+  }, [inspectionMode, inspectionPath, showSettings, connected, backendBusy]);
 
   useEffect(() => {
     if (editing && !fieldEditor) setEditing(null);
@@ -380,9 +406,9 @@ export function App(): React.ReactElement {
 
   const showProfile = (id: string) => {
     if (id === selectedId && showingProfiles) return;
-    if (id !== selectedId || showBackend) requestRefresh();
+    if (id !== selectedId || showSettings) requestRefresh();
     setSelectedId(id);
-    setShowBackend(false);
+    setShowSettings(false);
     setShowHelp(false);
     setBackendPollingPaused(false);
     setBackendMessage(null);
@@ -394,9 +420,9 @@ export function App(): React.ReactElement {
     if (id !== selectedId) setLogPosition(null);
   };
 
-  const openBackend = () => {
-    if (!showBackend) requestRefresh();
-    setShowBackend(true);
+  const openSettings = () => {
+    if (!showSettings) requestRefresh();
+    setShowSettings(true);
     setShowHelp(false);
     setPollError(null);
     setNotice(null);
@@ -405,7 +431,7 @@ export function App(): React.ReactElement {
   const showTab = (index: number) => {
     const instance = tabs[index];
     if (instance === null) {
-      if (!showBackend || showHelp) openBackend();
+      if (!showSettings || showHelp) openSettings();
     } else if (instance) showProfile(instance.id);
   };
 
@@ -464,12 +490,11 @@ export function App(): React.ReactElement {
   });
 
   const updateSave = (id: string, next?: ProfileSave) => {
-    setSaves((current) => {
-      const updated = { ...current };
-      if (next) updated[id] = next;
-      else delete updated[id];
-      return updated;
-    });
+    const updated = { ...profileSaves.current };
+    if (next) updated[id] = next;
+    else delete updated[id];
+    profileSaves.current = updated;
+    setSaves(updated);
   };
 
   const applySavedProfile = (saved: InstanceStatus) => {
@@ -488,23 +513,70 @@ export function App(): React.ReactElement {
     });
   };
 
-  const saveProfile = async (id: string, next: ProfileDraft) => {
-    if (pendingSaves.current.has(id)) return;
-    pendingSaves.current.add(id);
-    updateSave(id, { state: "saving", draft: next });
-    setNotice(null);
+  const saveProfile = async (
+    id: string,
+    next: ProfileDraft,
+    options?: { autoStart: false },
+  ) => {
+    if (profileSaves.current[id]?.state === "saving") return;
+    const pending = { state: "saving", draft: next } as const;
+    updateSave(id, pending);
     try {
-      const saved = await requestBackend("instance.update", {
-        instanceId: id,
-        name: next.name,
-        config: normalizeClientConfig(next.config),
-      });
+      const saved = await requestBackend(
+        "instance.update",
+        {
+          instanceId: id,
+          name: next.name,
+          config: normalizeClientConfig(next.config),
+        },
+        options,
+      );
+      if (profileSaves.current[id] !== pending) return;
       applySavedProfile(saved);
       updateSave(id);
     } catch (error) {
-      updateSave(id, { state: "failed", draft: next, error: message(error) });
+      if (profileSaves.current[id] === pending)
+        updateSave(id, { state: "failed", draft: next, error: message(error) });
+    }
+  };
+
+  const commitProfile = (instance: InstanceStatus, next: ProfileDraft) => {
+    setNotice(null);
+    if (autoSaveMode.current === null) {
+      setNotice("Auto-save is still loading. Try again in a moment.");
+    } else if (
+      next.name === instance.name &&
+      configsMatch(next.config, instance.config)
+    ) {
+      updateSave(instance.id);
+    } else if (autoSaveMode.current) {
+      void saveProfile(instance.id, next);
+    } else {
+      updateSave(instance.id, { state: "dirty", draft: next });
+    }
+  };
+
+  const toggleAutoSave = async () => {
+    if (autoSaveMode.current === null || savingSettings.current || backendBusy)
+      return;
+    savingSettings.current = true;
+    setSettingsError(null);
+    setNotice(null);
+    const enabled = !autoSaveMode.current;
+    try {
+      await saveAutoSave(enabled);
+      autoSaveMode.current = enabled;
+      setAutoSave(enabled);
+      if (enabled) {
+        for (const [id, save] of Object.entries(profileSaves.current)) {
+          if (save && save.state !== "saving")
+            void saveProfile(id, save.draft, { autoStart: false });
+        }
+      }
+    } catch (error) {
+      setSettingsError(`Could not save Auto-save: ${message(error)}`);
     } finally {
-      pendingSaves.current.delete(id);
+      savingSettings.current = false;
     }
   };
 
@@ -596,29 +668,44 @@ export function App(): React.ReactElement {
     }
   };
 
-  const checkCanClose = (action: "quit" | "discard" | "clean-stop") => {
-    if (pendingSaves.current.size || creating.current)
+  const checkNoProfileWrites = () => {
+    if (
+      creating.current ||
+      Object.values(profileSaves.current).some(
+        (save) => save?.state === "saving",
+      )
+    )
       throw new Error("Wait for profile saves to finish.");
+  };
+
+  const checkCanClose = (action: "quit" | "discard" | "clean-stop") => {
+    checkNoProfileWrites();
+    if (savingSettings.current)
+      throw new Error("Wait for dashboard settings to finish saving.");
     if (action === "discard") return;
-    const failed = Object.entries(saves).flatMap(([id, save]) =>
-      save?.state === "failed"
+    const edits = Object.entries(profileSaves.current);
+    const names = edits.flatMap(([id, save]) =>
+      save
         ? [
             `“${instances.find((instance) => instance.id === id)?.name ?? save.draft.name}”`,
           ]
         : [],
     );
-    if (failed.length) {
+    if (names.length) {
       const actionLabel = action === "clean-stop" ? "Clean stop" : "Quit";
+      const reason = edits.every(([, save]) => save?.state === "failed")
+        ? "failed saves"
+        : "unsaved edits";
       const discardHint = action === "quit" ? " · :q! discard and quit" : "";
       throw new Error(
-        `${actionLabel} blocked by failed saves for ${failed.join(", ")}. Select the affected tab and use :retry-save or :revert${discardHint}.`,
+        `${actionLabel} blocked by ${reason} for ${names.join(", ")}. Use :w or :revert on each affected tab${discardHint}.`,
       );
     }
   };
 
-  const quit = (discardFailed = false) => {
+  const quit = (discard = false) => {
     try {
-      checkCanClose(discardFailed ? "discard" : "quit");
+      checkCanClose(discard ? "discard" : "quit");
       exit();
     } catch (error) {
       setNotice(message(error));
@@ -634,7 +721,7 @@ export function App(): React.ReactElement {
     try {
       if (confirmed.action === "delete") {
         const { instanceId } = confirmed;
-        if (pendingSaves.current.has(instanceId))
+        if (profileSaves.current[instanceId]?.state === "saving")
           throw new Error("Wait for the profile save to finish.");
         await perform(instanceId, async () => {
           await requestBackend("instance.delete", { instanceId });
@@ -668,21 +755,25 @@ export function App(): React.ReactElement {
     const args = match[2] ?? "";
     setNotice(null);
     try {
-      if ((verb === "q" || verb === "q!") && !args) {
-        quit(verb === "q!");
+      if (["q", "qa", "q!", "qa!"].includes(verb) && !args) {
+        quit(verb.endsWith("!"));
         return;
       }
       if (verb === "help" && !args) {
         setShowHelp(true);
         return;
       }
+      if (verb === "settings" && !args) {
+        openSettings();
+        return;
+      }
       if (verb === "back" && !args) {
         if (showHelp) setShowHelp(false);
-        else if (showBackend) {
+        else if (showSettings) {
           if (backendBusy)
             throw new Error("Wait for the backend action to finish.");
           requestRefresh();
-          setShowBackend(false);
+          setShowSettings(false);
           setBackendPollingPaused(false);
           setBackendMessage(null);
           setBackendError(null);
@@ -702,14 +793,14 @@ export function App(): React.ReactElement {
         if (backendBusy)
           throw new Error("Wait for the backend action to finish.");
         if (!args || args === "databases") {
-          openBackend();
+          openSettings();
           if (args) setShowDatabases((show) => !show);
         } else if (args === "clear-cache") {
           if (!connected || selected?.config.mode !== "git")
             throw new Error(
               "Select a Git profile connected to the backend first.",
             );
-          openBackend();
+          openSettings();
           updateInputPrompt({
             action: "clear-cache",
             instanceId: selected.id,
@@ -717,12 +808,11 @@ export function App(): React.ReactElement {
           });
         } else if (args === "clean-stop") {
           checkCanClose("clean-stop");
-          openBackend();
+          openSettings();
           updateInputPrompt({ action: "clean-stop" });
         } else if (args === "restart" || args === "kill") {
-          if (pendingSaves.current.size || creating.current)
-            throw new Error("Wait for profile saves to finish.");
-          openBackend();
+          checkNoProfileWrites();
+          openSettings();
           await controlBackend(args);
         } else {
           throw new Error("Unknown backend command · :help");
@@ -730,7 +820,7 @@ export function App(): React.ReactElement {
         return;
       }
       if (verb === "new") {
-        if (showBackend)
+        if (showSettings)
           throw new Error("Use :back to return to the profiles.");
         if (args && args !== "git" && args !== "docker")
           throw new Error("Usage: :new [git|docker]");
@@ -761,27 +851,38 @@ export function App(): React.ReactElement {
       if (
         (verb !== "run" || (args && !startOptions(args))) &&
         (args ||
-          !["stop", "restart", "delete", "retry-save", "revert"].includes(verb))
+          !["stop", "restart", "delete", "w", "retry-save", "revert"].includes(
+            verb,
+          ))
       ) {
         throw new Error(`Unknown command “:${input.trim()}” · :help`);
       }
-      if (showBackend) throw new Error("Use :back to return to the profiles.");
+      if (showSettings) throw new Error("Use :back to return to the profiles.");
       if (!selected) throw new Error("Create a profile with :new first.");
       const id = selected.id;
-      if (verb === "revert" || verb === "retry-save") {
-        if (pendingSaves.current.has(id))
+      const pending = profileSaves.current[id];
+      if (verb === "revert" || verb === "retry-save" || verb === "w") {
+        if (pending?.state === "saving")
           throw new Error("Wait for the profile save to finish.");
-        if (save?.state !== "failed")
+        if (verb === "retry-save" && pending?.state !== "failed")
           throw new Error("No failed save on this profile.");
+        if (!pending) {
+          setNotice(
+            verb === "w" ? "No changes to write." : "No changes to revert.",
+          );
+          return;
+        }
         if (verb === "revert") updateSave(id);
         else {
           if (active)
             throw new Error("Stop the instance before saving its config.");
-          await saveProfile(id, save.draft);
+          if (profileActions.current.has(id))
+            throw new Error("Wait for the profile action to finish.");
+          await saveProfile(id, pending.draft);
         }
       } else if (verb === "delete") {
         if (active) throw new Error("Stop the instance before deleting it.");
-        if (pendingSaves.current.has(id))
+        if (pending?.state === "saving")
           throw new Error("Wait for the profile save to finish.");
         updateInputPrompt({
           action: "delete",
@@ -794,8 +895,12 @@ export function App(): React.ReactElement {
           requestBackend("instance.stop", { instanceId: id }),
         );
       } else {
-        if (save || pendingSaves.current.has(id))
-          throw new Error("Finish saving this profile before starting it.");
+        if (pending?.state === "saving")
+          throw new Error("Wait for the profile save to finish.");
+        if (pending)
+          throw new Error(
+            "Finish saving this profile with :w or use :revert before starting it.",
+          );
         if (verb === "restart") {
           if (!canRestart(run?.state))
             throw new Error("This profile is not running.");
@@ -904,6 +1009,14 @@ export function App(): React.ReactElement {
         setEditing(null);
         setNotice(null);
       } else if (key.return) {
+        if (profileSaves.current[selected.id]?.state === "saving") {
+          setNotice("Wait for the profile save to finish.");
+          return;
+        }
+        if (autoSaveMode.current === null) {
+          setNotice("Auto-save is still loading. Try again in a moment.");
+          return;
+        }
         const value = suggestion?.value ?? fieldEditor.value;
         if (
           field.key === "branch" &&
@@ -930,10 +1043,7 @@ export function App(): React.ReactElement {
         setEditing(null);
         setNotice(null);
         if (value !== displayProfileFieldValue(draft, field.key))
-          void saveProfile(
-            selected.id,
-            updateProfileField(draft, field, value),
-          );
+          commitProfile(selected, updateProfileField(draft, field, value));
       } else if (key.tab && suggestions.length) {
         const completion = suggestion ?? suggestions.find(({ value }) => value);
         if (completion?.value)
@@ -988,6 +1098,10 @@ export function App(): React.ReactElement {
       showTab(cycleIndex(tabIndex, tabs.length, key.leftArrow ? -1 : 1));
       return;
     }
+    if (showSettings && !showHelp && (space || key.return)) {
+      void toggleAutoSave();
+      return;
+    }
     if (!showingProfiles || !selected) return;
     if (key.pageUp || key.pageDown) scrollLogs(key.pageUp ? logRows : -logRows);
     else if (key.end) setLogPosition(null);
@@ -1005,25 +1119,25 @@ export function App(): React.ReactElement {
       );
     } else if ((key.return || space) && field && draft && !active) {
       if (
-        pendingSaves.current.has(selected.id) ||
+        profileSaves.current[selected.id]?.state === "saving" ||
         profileActions.current.has(selected.id) ||
         (gitUpdatesLocked && field.key === "git_updates")
       )
         return;
       if (field.key === "mode" && space) {
         const { mode, port, quiet } = draft.config;
-        const otherMode = mode === "git" ? "docker" : "git";
-        const previous =
-          selected.config.mode === otherMode
-            ? selected.config
-            : selected.alternateConfig;
-        const next =
-          previous?.mode === otherMode
-            ? previous
-            : otherMode === "git"
-              ? defaultGitConfig(port)
-              : defaultDockerConfig(port);
-        void saveProfile(selected.id, {
+        const baseline = profileConfigForMode(selected, mode);
+        if (save && !configsMatch(draft.config, { ...baseline, port, quiet })) {
+          setNotice(
+            "Use :w or :revert before switching modes with unsaved mode-specific edits.",
+          );
+          return;
+        }
+        const next = profileConfigForMode(
+          selected,
+          mode === "git" ? "docker" : "git",
+        );
+        commitProfile(selected, {
           ...draft,
           config: { ...next, port, quiet },
         });
@@ -1033,8 +1147,8 @@ export function App(): React.ReactElement {
       ) {
         const choices = fieldChoices(field)!;
         const value = displayProfileFieldValue(draft, field.key);
-        void saveProfile(
-          selected.id,
+        commitProfile(
+          selected,
           updateProfileField(
             draft,
             field,
@@ -1059,7 +1173,7 @@ export function App(): React.ReactElement {
     ? confirmationMessage(confirmation)
     : (notice ??
       (save?.state === "failed" && showingProfiles
-        ? `${save.error} · :retry-save · :revert`
+        ? `${save.error} · :w retry · :revert`
         : showingProfiles
           ? (pollError ?? (actionError && actionErrorMessage(actionError)))
           : null));
@@ -1078,8 +1192,26 @@ export function App(): React.ReactElement {
         <Box flexGrow={1} minHeight={0} overflow="hidden">
           <CommandHelp />
         </Box>
-      ) : showBackend ? (
-        <Box flexGrow={1} minHeight={0} overflow="hidden">
+      ) : showSettings ? (
+        <Box
+          flexGrow={1}
+          minHeight={0}
+          overflow="hidden"
+          flexDirection="column"
+        >
+          <Box flexDirection="column" marginBottom={1} flexShrink={0}>
+            <Text bold color="cyan">
+              UI
+            </Text>
+            <Text wrap="truncate-end">
+              Auto-save ·{" "}
+              {autoSave === null ? "Loading…" : autoSave ? "On" : "Off"}
+              {autoSave !== null ? (
+                <Text dimColor> · Space or Enter to toggle</Text>
+              ) : null}
+            </Text>
+            {settingsError ? <Text color="red">{settingsError}</Text> : null}
+          </Box>
           <BackendView
             connected={connected}
             status={status}
@@ -1132,6 +1264,7 @@ export function App(): React.ReactElement {
                     editingDirectory && !directoryMatches,
                   )}
                   directorySuggestionsError={directoryMatches?.error}
+                  autoSave={autoSave !== false}
                   saving={save?.state === "saving"}
                   columns={splitWorkspace ? CONFIG_PANE_WIDTH : columns}
                   rows={workspaceRows}
@@ -1214,11 +1347,13 @@ export function App(): React.ReactElement {
           <Text dimColor wrap="truncate-end">
             {editorBusy
               ? "Opening log in editor…"
-              : showHelp || showBackend
+              : showHelp || showSettings
                 ? ":back return · :help commands"
-                : selected
-                  ? ":logs open in editor · :help commands"
-                  : ":new create profile · :help commands"}
+                : save?.state === "dirty"
+                  ? ":w write · :revert discard · :help commands"
+                  : selected
+                    ? ":logs open in editor · :help commands"
+                    : ":new create profile · :help commands"}
           </Text>
         )}
       </Box>
@@ -1228,6 +1363,13 @@ export function App(): React.ReactElement {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function configsMatch(left: LaunchConfig, right: LaunchConfig): boolean {
+  return isDeepStrictEqual(
+    normalizeClientConfig(left),
+    normalizeClientConfig(right),
+  );
 }
 
 function cycleIndex(index: number, length: number, direction: -1 | 1): number {
@@ -1298,9 +1440,10 @@ function Tabs({
       {tabs.slice(range.start, range.end).map((instance, index) => {
         const selected = index + range.start === selectedIndex;
         const state = instance ? saves[instance.id]?.state : undefined;
+        const name = instance?.name ?? (selected ? "settings" : "(settings)");
         return (
           <Box
-            key={instance ? `profile:${instance.id}` : "backend"}
+            key={instance ? `profile:${instance.id}` : "settings"}
             width={range.width}
             flexShrink={0}
             paddingLeft={1}
@@ -1315,13 +1458,13 @@ function Tabs({
               color={selected ? "cyan" : instance ? undefined : "gray"}
               wrap="truncate-end"
             >
-              {instance?.name ?? "(backend)"}
+              {name}
             </Text>
             {selected || state ? (
               <Box flexShrink={0}>
                 <Text color="cyan">
                   {state ? (
-                    <Text color="yellow">{state === "saving" ? "…" : "!"}</Text>
+                    <Text color="yellow">{SAVE_MARKERS[state]}</Text>
                   ) : null}
                   {selected ? "]" : null}
                 </Text>
@@ -1353,12 +1496,19 @@ function CommandHelp(): React.ReactElement {
         {commandLabel("run")} [--allow-pull-failure] [--start-docker-daemon]
       </Text>
       <Text>{commandLabel("stop")} · :restart · :delete</Text>
-      <Text>
-        :retry-save · :revert · :back · {commandLabel("help")} · :q · :q!
-      </Text>
+      <Text>:settings · :back · {commandLabel("help")}</Text>
       <Text>
         {commandLabel("backend")}{" "}
         [databases|restart|kill|clean-stop|clear-cache]
+      </Text>
+      <Text>
+        Auto-save writes applied edits · :w writes the selected profile
+      </Text>
+      <Text>
+        :revert discard profile edits · :retry-save retry a failed write
+      </Text>
+      <Text>
+        :q / :qa quit when saved · :q! / :qa! discard all edits and quit
       </Text>
       <Text>[y/N] · y confirms · n, Enter, or Esc cancels</Text>
       <Text dimColor>
@@ -1401,14 +1551,13 @@ export function BackendView({
   return (
     <Box flexDirection="column">
       <Text bold color="cyan">
-        Backend controls
+        Backend controls · {connected ? "Running" : "Not connected"}
       </Text>
-      <Text>
-        State: {connected ? "connected" : "not connected"}
-        {connected && status
-          ? ` · pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`
-          : ""}
-      </Text>
+      {connected && status ? (
+        <Text wrap="truncate-end">
+          {`pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`}
+        </Text>
+      ) : null}
       {connected && dependencies ? (
         <Text wrap="truncate-end">
           Dependencies ·{" "}

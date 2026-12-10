@@ -32,6 +32,7 @@ const COMMANDS: CommandHint[] = [
   },
   { name: "stop", shortcut: "s", hint: "Stop the selected instance" },
   { name: "restart", hint: "Restart the selected running instance" },
+  { name: "settings", hint: "Open dashboard settings" },
   {
     name: "backend",
     shortcut: "b",
@@ -39,16 +40,19 @@ const COMMANDS: CommandHint[] = [
     hasArguments: true,
   },
   { name: "delete", hint: "Delete a stopped profile and its logs" },
+  { name: "w", hint: "Write the selected profile’s changes" },
   { name: "retry-save", hint: "Retry the selected profile’s failed save" },
-  { name: "revert", hint: "Discard the selected profile’s failed edit" },
-  { name: "back", hint: "Return from help or backend controls" },
+  { name: "revert", hint: "Discard the selected profile’s changes" },
+  { name: "back", hint: "Return from help or settings" },
   {
     name: "help",
     shortcut: "h",
     hint: "Show the command and navigation reference",
   },
-  { name: "q", hint: "Quit and leave instances running" },
-  { name: "q!", hint: "Discard failed edits and quit" },
+  { name: "q", hint: "Quit when all profiles are saved" },
+  { name: "qa", hint: "Quit when all profiles are saved" },
+  { name: "q!", hint: "Discard all unsaved edits and quit" },
+  { name: "qa!", hint: "Discard all unsaved edits and quit" },
 ];
 
 const BACKEND_ACTIONS = [

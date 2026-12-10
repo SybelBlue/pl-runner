@@ -50,15 +50,29 @@ test(
       await waitUntil(/Backend killed/);
       await new Promise((resolve) => setTimeout(resolve, 1100));
       assert.match(view.lastFrame() ?? "", /Backend killed/);
-      assert.match(view.lastFrame() ?? "", /^State: not connected$/m);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Backend controls · Not connected$/m,
+      );
       assert.doesNotMatch(
         view.lastFrame() ?? "",
         /pl-runner backend is not running/,
       );
+      view.stdin.write(":settings");
+      view.stdin.write("\r");
+      await waitUntil(/\[settings\]/);
+      await waitUntil(/Auto-save · On/);
+      view.stdin.write(" ");
+      await waitUntil(/Auto-save · Off/);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Backend controls · Not connected$/m,
+      );
       view.stdin.write(":backend restart");
       view.stdin.write("\r");
       await waitUntil(/Backend restarted/);
-      assert.match(view.lastFrame() ?? "", /State: connected/);
+      assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
+      assert.match(view.lastFrame() ?? "", /Auto-save · Off/);
       assert.match(view.lastFrame() ?? "", /Linked databases/);
     } catch (error) {
       const log = await fs
