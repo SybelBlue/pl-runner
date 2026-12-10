@@ -12,6 +12,7 @@ import {
   titlebarSequence,
   visibleLogEvents,
 } from "../src/cli/tui.tsx";
+import { completeCommand } from "../src/cli/tui-commands.tsx";
 import {
   branchSuggestions,
   ConfigView,
@@ -99,6 +100,33 @@ test("only enables restart while the instance is running", () => {
     "stopping",
   ] as const) {
     assert.equal(canRestart(state), false);
+  }
+});
+
+test("prefers exact shortcuts while keeping longer command matches", () => {
+  const labels = (input: string) =>
+    completeCommand(input, [], false).map(({ label }) => label);
+
+  assert.deepEqual(labels("r"), [
+    ":[r]un",
+    ":restart",
+    ":retry-save",
+    ":revert",
+  ]);
+  assert.deepEqual(labels("b"), [":[b]ackend", ":back"]);
+  assert.deepEqual(labels("s"), [":[s]top", ":[r]un"]);
+  assert.deepEqual(labels("st"), [":[r]un", ":[s]top"]);
+  assert.deepEqual(labels("start"), [":[r]un"]);
+  assert.deepEqual(labels("q"), [":q", ":q!"]);
+});
+
+test("offers the remaining run flags for each spelling", () => {
+  for (const verb of ["run", "r", "start"]) {
+    const choices = completeCommand(`${verb} --allow-pull-failure `, [], false);
+    assert.deepEqual(
+      choices.map(({ value }) => value),
+      ["run --allow-pull-failure --start-docker-daemon"],
+    );
   }
 });
 

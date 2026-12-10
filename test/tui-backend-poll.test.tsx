@@ -125,7 +125,7 @@ test(
       view.stdin.write(":backend");
       view.stdin.write("\r");
       await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
-      view.stdin.write(":backend databases");
+      view.stdin.write(":b databases");
       view.stdin.write("\r");
       await waitUntil(() => {
         const frame = view?.lastFrame() ?? "";

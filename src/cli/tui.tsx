@@ -27,7 +27,9 @@ import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
 import { openRunLog } from "./log-editor.js";
 import {
   CommandCompletions,
+  commandLabel,
   completeCommand,
+  resolveCommandVerb,
   startOptions,
 } from "./tui-commands.js";
 import {
@@ -627,7 +629,7 @@ export function App(): React.ReactElement {
   const executeCommand = async (input: string) => {
     const match = /^(\S+)(?:\s+(.*))?$/u.exec(input.trim());
     if (!match) return;
-    const verb = match[1];
+    const verb = resolveCommandVerb(match[1]!);
     const args = match[2] ?? "";
     setNotice(null);
     try {
@@ -756,7 +758,7 @@ export function App(): React.ReactElement {
       }
 
       if (
-        (verb !== "start" || (args && !startOptions(args))) &&
+        (verb !== "run" || (args && !startOptions(args))) &&
         (args ||
           !["stop", "restart", "delete", "retry-save", "revert"].includes(verb))
       ) {
@@ -1241,9 +1243,9 @@ function actionErrorMessage(error: {
 }): string {
   const retry =
     error.code === "PULL_FAILED"
-      ? " · :start --allow-pull-failure"
+      ? " · :run --allow-pull-failure"
       : error.code === "DOCKER_DAEMON_UNAVAILABLE"
-        ? " · :start --start-docker-daemon"
+        ? " · :run --start-docker-daemon"
         : "";
   return `${error.code ? `${error.code}: ` : ""}${error.message}${retry}`;
 }
@@ -1347,13 +1349,25 @@ function CommandHelp(): React.ReactElement {
       <Text bold color="cyan">
         Commands
       </Text>
-      <Text>:new [git|docker] · :tab &lt;name&gt; · :logs</Text>
-      <Text>:start [--allow-pull-failure] [--start-docker-daemon]</Text>
-      <Text>:stop · :restart · :delete</Text>
-      <Text>:retry-save · :revert · :q · :q!</Text>
-      <Text>:backend [databases|restart|kill|clean-stop|clear-cache]</Text>
+      <Text>
+        {commandLabel("new")} [git|docker] · {commandLabel("tab")} &lt;name&gt;
+        · {commandLabel("logs")}
+      </Text>
+      <Text>
+        {commandLabel("run")} [--allow-pull-failure] [--start-docker-daemon]
+      </Text>
+      <Text>{commandLabel("stop")} · :restart · :delete</Text>
+      <Text>
+        :retry-save · :revert · :back · {commandLabel("help")} · :q · :q!
+      </Text>
+      <Text>
+        {commandLabel("backend")}{" "}
+        [databases|restart|kill|clean-stop|clear-cache]
+      </Text>
       <Text>:confirm confirms a pending action · Esc cancels</Text>
-      <Text dimColor>: shows completions · ↑/↓ select · Enter run</Text>
+      <Text dimColor>
+        Brackets mark shortcuts · ↑/↓ select · Enter run · Tab complete
+      </Text>
       <Text dimColor>
         ←/→ tabs · ↑/↓ fields · Enter edit · Space toggle · Esc cancel
       </Text>

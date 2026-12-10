@@ -5,22 +5,48 @@ import type { BackendPayload } from "../core/protocol.js";
 import type { InstanceStatus } from "../core/types.js";
 import { windowStart } from "./tui-config.js";
 
-type CommandHint = { name: string; hint: string; hasArguments?: true };
+type CommandHint = {
+  name: string;
+  hint: string;
+  hasArguments?: true;
+  shortcut?: string;
+  legacyName?: string;
+};
 type CommandCompletion = { label: string; value: string; hint: string };
 
 const COMMANDS: CommandHint[] = [
-  { name: "logs", hint: "Open retained logs in your editor" },
-  { name: "tab", hint: "Switch to a named profile", hasArguments: true },
-  { name: "new", hint: "Create a profile", hasArguments: true },
-  { name: "start", hint: "Start the selected profile", hasArguments: true },
-  { name: "stop", hint: "Stop the selected instance" },
+  { name: "logs", shortcut: "l", hint: "Open retained logs in your editor" },
+  {
+    name: "tab",
+    shortcut: "t",
+    hint: "Switch to a named profile",
+    hasArguments: true,
+  },
+  { name: "new", shortcut: "n", hint: "Create a profile", hasArguments: true },
+  {
+    name: "run",
+    shortcut: "r",
+    legacyName: "start",
+    hint: "Start the selected profile",
+    hasArguments: true,
+  },
+  { name: "stop", shortcut: "s", hint: "Stop the selected instance" },
   { name: "restart", hint: "Restart the selected running instance" },
-  { name: "backend", hint: "Open backend controls", hasArguments: true },
+  {
+    name: "backend",
+    shortcut: "b",
+    hint: "Open backend controls",
+    hasArguments: true,
+  },
   { name: "delete", hint: "Delete a stopped profile and its logs" },
   { name: "retry-save", hint: "Retry the selected profile’s failed save" },
   { name: "revert", hint: "Discard the selected profile’s failed edit" },
   { name: "back", hint: "Return from help or backend controls" },
-  { name: "help", hint: "Show the command and navigation reference" },
+  {
+    name: "help",
+    shortcut: "h",
+    hint: "Show the command and navigation reference",
+  },
   { name: "q", hint: "Quit and leave instances running" },
   { name: "q!", hint: "Discard failed edits and quit" },
 ];
@@ -74,6 +100,19 @@ export function startOptions(args: string): StartOptions | null {
   return options;
 }
 
+function matchesAlias({ shortcut, legacyName }: CommandHint, word: string) {
+  return word === shortcut || word === legacyName;
+}
+
+export function resolveCommandVerb(word: string): string {
+  return COMMANDS.find((command) => matchesAlias(command, word))?.name ?? word;
+}
+
+export function commandLabel(name: string): string {
+  const shortcut = COMMANDS.find((command) => command.name === name)?.shortcut;
+  return `:${shortcut ? name.replace(shortcut, `[${shortcut}]`) : name}`;
+}
+
 export function completeCommand(
   input: string,
   profiles: InstanceStatus[],
@@ -86,7 +125,7 @@ export function completeCommand(
     const commands = confirming ? [CONFIRM] : COMMANDS;
     return matchingHints(commands, verb).map(
       ({ name, hint, hasArguments }) => ({
-        label: `:${name}`,
+        label: commandLabel(name),
         value: hasArguments ? `${name} ` : name,
         hint,
       }),
@@ -94,7 +133,7 @@ export function completeCommand(
   }
   if (confirming) return [];
 
-  switch (verb) {
+  switch (resolveCommandVerb(verb)) {
     case "backend":
       return completeArgument(BACKEND_ACTIONS, args, "backend ");
     case "new":
@@ -108,7 +147,7 @@ export function completeCommand(
         args,
         "tab ",
       );
-    case "start": {
+    case "run": {
       const partial = /\S*$/u.exec(args)?.[0] ?? "";
       const previous = args.slice(0, args.length - partial.length);
       const used = startOptions(previous);
@@ -116,7 +155,7 @@ export function completeCommand(
       return completeArgument(
         START_FLAGS.filter(({ key }) => !used[key]),
         partial,
-        `start ${previous}`,
+        `run ${previous}`,
       );
     }
     default:
@@ -141,11 +180,15 @@ function matchingHints(
   input: string,
 ): CommandHint[] {
   const filter = instanceNameKey(input);
-  const matches = choices.filter(({ name }) =>
-    instanceNameKey(name).startsWith(filter),
+  const matches = choices.filter(
+    ({ name, shortcut, legacyName }) =>
+      instanceNameKey(name).startsWith(filter) ||
+      shortcut === filter ||
+      legacyName?.startsWith(filter),
   );
   const exact = matches.findIndex(
-    ({ name }) => instanceNameKey(name) === filter,
+    (choice) =>
+      instanceNameKey(choice.name) === filter || matchesAlias(choice, filter),
   );
   if (exact > 0) matches.unshift(...matches.splice(exact, 1));
   return matches;

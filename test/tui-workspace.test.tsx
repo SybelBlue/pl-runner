@@ -92,6 +92,7 @@ test(
     let backendInspections = 0;
     const mutations: string[] = [];
     const starts: unknown[] = [];
+    const stops: string[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -190,6 +191,10 @@ test(
           mutations.push(type);
           starts.push(payload);
           reply(null);
+        } else if (type === "instance.stop") {
+          mutations.push(type);
+          stops.push(payload.instanceId);
+          reply(null);
         } else reply(null);
       });
     });
@@ -238,8 +243,18 @@ test(
       await waitFor(/epsilon.*›/);
       assert.match(tabStrip(), /\[alpha\].*beta.*gamma.*delta.*epsilon.*›/);
 
+      command("h");
+      await waitFor(/Brackets mark shortcuts/);
+      assert.match(frame(), /:\[r\]un \[--allow-pull-failure\]/);
+      key(":b");
+      await waitFor(/:\[b\]ackend · Open backend controls/);
+      key("\u001b[A");
+      await waitFor(/› :back · Return from help or backend controls/);
+      key("\r");
+      await waitFor(/Tail of run 0/);
+
       key(":");
-      await waitFor(/:logs · Open retained logs in your editor/);
+      await waitFor(/:\[l\]ogs · Open retained logs in your editor/);
       key("back[<65;80;20Mend ");
       await waitFor(/databases · Toggle linked database details/);
       key("\u001b[B");
@@ -252,8 +267,8 @@ test(
       key("\u001b");
       await waitFor(/:logs open in editor/);
 
-      key(":ta");
-      await waitFor(/:tab · Switch to a named profile/);
+      key(":t");
+      await waitFor(/:\[t\]ab · Switch to a named profile/);
       key("\t");
       await waitFor(/:tab █/);
       key("feature");
@@ -498,13 +513,13 @@ test(
 
       internetAvailable = true;
       const previousBackendInspections = backendInspections;
-      command("backend");
+      command("b");
       await waitFor(
         () =>
           backendInspections > previousBackendInspections &&
           /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
       );
-      command("tab alpha-edited");
+      command("t alpha-edited");
       await waitFor(
         () =>
           /› Profile name: alpha-edited/.test(frame()) &&
@@ -531,24 +546,29 @@ test(
       command("retry-save");
       await waitFor(/alpha-edited-retry · stopped/);
 
-      key(":st");
-      await waitFor(/:start · Start the selected profile/);
+      key(":r");
+      await waitFor(/:\[r\]un · Start the selected profile/);
       key("\t");
-      await waitFor(/:start █/);
+      await waitFor(/:run █/);
       await waitFor(
         /--allow-pull-failure · Continue starting if Git pull fails/,
       );
-      key("\r");
+      key("\u001b");
+      await waitFor(/:logs open in editor/);
+      command("r --allow-pull-failure");
       await waitFor(() => starts.length === 1);
-      assert.deepEqual(starts, [{ instanceId: "0" }]);
+      assert.deepEqual(starts, [{ instanceId: "0", allowPullFailure: true }]);
 
-      command("new docker");
+      command("n docker");
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
       command("delete");
       await waitFor(/Delete “server-1”/);
       key(":");
       await waitFor(/:confirm · Confirm the pending action/);
+      assert.doesNotMatch(frame(), /:\[r\]un/);
+      key("r");
+      await waitFor(/:r█/);
       key("\r");
       await waitFor(
         () => /Delete “server-1”/.test(frame()) && !frame().includes("█"),
@@ -557,6 +577,13 @@ test(
       command("confirm");
       await waitFor(/alpha-edited-retry · stopped/);
       assert.equal(status.instances.length, names.length);
+      assert.equal(starts.length, 1);
+
+      command("t beta");
+      await waitFor(/beta · running/);
+      command("s");
+      await waitFor(() => stops.length === 1);
+      assert.deepEqual(stops, ["1"]);
     } finally {
       finishSave?.();
       view?.unmount();
