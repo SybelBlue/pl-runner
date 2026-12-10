@@ -79,6 +79,7 @@ type BackendAction = "kill" | "restart" | "clean-stop" | "clear-cache";
 type ProfileSave = { draft: ProfileDraft } & (
   { state: "dirty" | "saving" } | { state: "failed"; error: string }
 );
+type ProfileSaves = Record<string, ProfileSave | undefined>;
 
 type Confirmation =
   | { action: "clean-stop" }
@@ -94,6 +95,7 @@ type InputPrompt = CommandPrompt | Confirmation;
 type LogPosition = { runId: string; anchor: number | "start" };
 
 const POLL_INTERVAL = 500;
+const SAVE_DISPLAY_DELAY = 200;
 const HOST_INSPECTION_INTERVAL = 5_000;
 const CONFIG_PANE_WIDTH = 52;
 const EMPTY_EVENTS: RunEvent[] = [];
@@ -146,10 +148,9 @@ export function App(): React.ReactElement {
   const [profileErrors, setProfileErrors] = useState<
     Record<string, { code: string; message: string } | undefined>
   >({});
-  const [saves, setSaves] = useState<Record<string, ProfileSave | undefined>>(
-    {},
-  );
+  const [saves, setSaves] = useState<ProfileSaves>({});
   const profileSaves = useRef(saves);
+  const saveDisplayTimers = useRef(new Set<NodeJS.Timeout>());
   const profileActions = useRef(new Set<string>());
   const creating = useRef(false);
   const [editorBusy, setEditorBusy] = useState(false);
@@ -269,6 +270,14 @@ export function App(): React.ReactElement {
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const timers = saveDisplayTimers.current;
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
     };
   }, []);
 
@@ -490,11 +499,8 @@ export function App(): React.ReactElement {
   });
 
   const updateSave = (id: string, next?: ProfileSave) => {
-    const updated = { ...profileSaves.current };
-    if (next) updated[id] = next;
-    else delete updated[id];
-    profileSaves.current = updated;
-    setSaves(updated);
+    profileSaves.current = withProfileSave(profileSaves.current, id, next);
+    setSaves((visible) => withProfileSave(visible, id, next));
   };
 
   const applySavedProfile = (saved: InstanceStatus) => {
@@ -520,7 +526,18 @@ export function App(): React.ReactElement {
   ) => {
     if (profileSaves.current[id]?.state === "saving") return;
     const pending = { state: "saving", draft: next } as const;
-    updateSave(id, pending);
+    let displayTimer: NodeJS.Timeout | undefined;
+    if (autoSaveMode.current) {
+      // Guard the in-flight write immediately and give fast saves time to settle.
+      profileSaves.current = withProfileSave(profileSaves.current, id, pending);
+      displayTimer = setTimeout(() => {
+        if (profileSaves.current[id] === pending)
+          setSaves((visible) => withProfileSave(visible, id, pending));
+      }, SAVE_DISPLAY_DELAY);
+      saveDisplayTimers.current.add(displayTimer);
+    } else {
+      updateSave(id, pending);
+    }
     try {
       const saved = await requestBackend(
         "instance.update",
@@ -537,6 +554,11 @@ export function App(): React.ReactElement {
     } catch (error) {
       if (profileSaves.current[id] === pending)
         updateSave(id, { state: "failed", draft: next, error: message(error) });
+    } finally {
+      if (displayTimer) {
+        clearTimeout(displayTimer);
+        saveDisplayTimers.current.delete(displayTimer);
+      }
     }
   };
 
@@ -1365,6 +1387,14 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function withProfileSave(saves: ProfileSaves, id: string, save?: ProfileSave) {
+  if (save) return { ...saves, [id]: save };
+  if (!(id in saves)) return saves;
+  const updated = { ...saves };
+  delete updated[id];
+  return updated;
+}
+
 function configsMatch(left: LaunchConfig, right: LaunchConfig): boolean {
   return isDeepStrictEqual(
     normalizeClientConfig(left),
@@ -1428,7 +1458,7 @@ function Tabs({
   tabs: (InstanceStatus | null)[];
   selectedIndex: number;
   range: ReturnType<typeof tabWindow>;
-  saves: Record<string, ProfileSave | undefined>;
+  saves: ProfileSaves;
 }): React.ReactElement {
   return (
     <>

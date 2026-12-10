@@ -338,7 +338,12 @@ test(
       key("-ed[<65;80;20Mited");
       await waitFor(/alpha-edited█/);
       key("\r");
+      await waitFor(/› Profile name: alpha\s*$/m);
+      assert.match(tabStrip(), /\[alpha\]/);
+      assert.doesNotMatch(frame(), /Saving…/);
       await waitFor(/Saving…/);
+      assert.match(tabStrip(), /\[alpha…\]/);
+      assert.match(frame(), /› Profile name: alpha-edited/);
       key("\u001b[C");
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
@@ -362,6 +367,7 @@ test(
       key("\u001b[B");
       await waitFor(/› Mode: ● Git  ○ Docker/);
       assert.match(frame(), /Space toggle/);
+      const beforeFastSave = view.frames.length;
       key(" ");
       await waitFor(
         () =>
@@ -369,6 +375,10 @@ test(
           /› Mode: ○ Git  ● Docker/.test(frame()) &&
           !/Saving…/.test(frame()),
       );
+      for (const rendered of view.frames.slice(beforeFastSave)) {
+        assert.doesNotMatch(rendered, /Saving…/);
+        assert.doesNotMatch(rendered.split("\n")[0] ?? "", /\[alpha\S*…\]/);
+      }
       assert.match(frame(), /Course path:/);
       assert.equal(status.instances[0]?.config.port, config.port);
       assert.equal(status.instances[0]?.config.quiet, true);
