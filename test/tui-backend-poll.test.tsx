@@ -101,7 +101,16 @@ test(
               ? status.backend
               : request.type === "logs.tail"
                 ? []
-                : status;
+                : request.type === "host.inspect"
+                  ? {
+                      buildCaches: [
+                        {
+                          path: "/pl/.turbo/cache",
+                          profiles: [{ id: "scratch", name: "scratch" }],
+                        },
+                      ],
+                    }
+                  : status;
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result })}\n`,
           );
@@ -147,6 +156,7 @@ test(
         return (
           polls >= 2 &&
           /prairielearn_scratch_test/.test(frame) &&
+          /^Linked build caches\n  scratch$/m.test(frame) &&
           /Backend controls · Running/.test(frame) &&
           !/transient status failure/.test(frame)
         );
@@ -154,7 +164,7 @@ test(
       assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write("\u001b[B".repeat(3));
+      view.stdin.write("\u001b[B".repeat(4));
       await waitUntil(() => /› Clean stop/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
       const cleanStopPrompt =
@@ -177,13 +187,11 @@ test(
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
-      view.stdin.write("\u001b[B");
-      await waitUntil(() =>
-        /› Clear build cache · scratch/.test(view?.lastFrame() ?? ""),
-      );
+      view.stdin.write("\u001b[A".repeat(3));
+      await waitUntil(() => /^› scratch$/m.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
       await waitUntil(() =>
-        /Clear the shared Turbo build cache for “scratch”\?[\s\S]*\[y\/N\]/.test(
+        /Clear the Turbo build cache at “\/pl\/\.turbo\/cache”\?[\s\S]*\[y\/N\]/.test(
           view?.lastFrame() ?? "",
         ),
       );
@@ -196,13 +204,17 @@ test(
       await waitUntil(() =>
         /Wait for the backend action to finish/.test(view?.lastFrame() ?? ""),
       );
-      assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
+      assert.deepEqual(cacheRequests, [
+        { instanceId: "scratch", expectedPath: "/pl/.turbo/cache" },
+      ]);
       finishCache?.();
       finishCache = undefined;
       await waitUntil(() =>
         /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
       );
-      assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
+      assert.deepEqual(cacheRequests, [
+        { instanceId: "scratch", expectedPath: "/pl/.turbo/cache" },
+      ]);
       view.stdin.write(":back");
       view.stdin.write("\r");
       await waitUntil(() =>

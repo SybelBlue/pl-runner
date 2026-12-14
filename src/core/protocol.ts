@@ -50,6 +50,11 @@ const emptyPayloadSchema = z.object({});
 const instanceIdSchema = z.string().min(1);
 const streamSchema = z.enum(["all", "stdout", "stderr"]);
 
+export type LinkedBuildCache = {
+  path: string | null;
+  profiles: { id: string; name?: string }[];
+};
+
 export type HostInspection = {
   dependencies: PreflightDependencies;
   internetAvailable: boolean;
@@ -59,6 +64,7 @@ export type HostInspection = {
   currentBranch?: string | null;
   localBranches?: string[];
   remoteBranches?: string[];
+  buildCaches?: LinkedBuildCache[];
 };
 
 export type BackendOperationMap = {
@@ -76,7 +82,7 @@ export type BackendOperationMap = {
     result: SupervisorStatus;
   };
   "backend.clearCache": {
-    payload: { instanceId?: string };
+    payload: { instanceId?: string; expectedPath?: string };
     result: { cleared: true; path: string };
   };
   "instance.get": { payload: { instanceId: string }; result: InstanceStatus };
@@ -93,7 +99,11 @@ export type BackendOperationMap = {
     result: { deletedId: string };
   };
   "host.inspect": {
-    payload: { mode: LaunchConfig["mode"]; path?: string };
+    payload: {
+      mode: LaunchConfig["mode"];
+      path?: string;
+      includeBuildCaches?: boolean;
+    };
     result: HostInspection;
   };
   "instance.start": {
@@ -156,7 +166,10 @@ const backendPayloadSchemas = {
   hello: emptyPayloadSchema,
   "status.get": emptyPayloadSchema,
   "backend.status": emptyPayloadSchema,
-  "backend.clearCache": z.object({ instanceId: instanceIdSchema.optional() }),
+  "backend.clearCache": z.object({
+    instanceId: instanceIdSchema.optional(),
+    expectedPath: z.string().min(1).optional(),
+  }),
   "instance.get": z.object({ instanceId: instanceIdSchema }),
   "instance.create": z.object({
     name: instanceNameSchema,
@@ -171,6 +184,7 @@ const backendPayloadSchemas = {
   "host.inspect": z.object({
     mode: z.enum(["git", "docker"]),
     path: z.string().optional(),
+    includeBuildCaches: z.boolean().optional(),
   }),
   "instance.start": z.object({
     instanceId: instanceIdSchema,

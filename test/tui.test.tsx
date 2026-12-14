@@ -13,6 +13,7 @@ import {
 } from "../src/cli/tui.tsx";
 import {
   SettingsView,
+  linkedBuildCacheRows,
   linkedDatabaseLines,
 } from "../src/cli/tui-settings-view.tsx";
 import { completeCommand } from "../src/cli/tui-commands.tsx";
@@ -232,37 +233,53 @@ test("shows all Postgres choices in wide and narrow config panes", () => {
   assert.deepEqual(updateProfileField(isolated, isolation, "main"), draft);
 });
 
-test("shows the focused backend action and Git cache target in Settings", () => {
+test("lists linked build caches by profile or path above backend controls", () => {
+  const status: SupervisorStatus = {
+    backend: {
+      running: true,
+      pid: 123,
+      protocolVersion: 3,
+      packageVersion: "0.3.0",
+    },
+    instances: [
+      { id: "feature", name: "feature", config: gitConfig, run: null },
+    ],
+  };
   const view = render(
     <SettingsView
       position="kill"
       autoSave={true}
       connected={true}
-      status={{
-        backend: {
-          running: true,
-          pid: 123,
-          protocolVersion: 3,
-          packageVersion: "0.3.0",
-        },
-        instances: [],
-      }}
+      status={status}
       dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
-      gitProfileName="feature"
-      databaseLines={["No profiles configured."]}
+      databaseLines={linkedDatabaseLines(true, status)}
+      cacheRows={linkedBuildCacheRows(true, status, {
+        buildCaches: [
+          {
+            path: "/pl/.turbo/cache",
+            profiles: [
+              { id: "feature", name: "feature" },
+              { id: "dev", name: "dev" },
+            ],
+          },
+          { path: "/other/.turbo/cache", profiles: [{ id: "unnamed" }] },
+        ],
+      })}
     />,
   );
   const frame = view.lastFrame() ?? "";
   assert.match(
     frame,
-    /^UI\n  Auto-save · On\nLinked databases\n  No profiles configured\.\nBackend controls · Running$/m,
+    /^UI\n  Auto-save · On\nLinked databases\n  feature: main[^\n]*\nLinked build caches\n  shared: feature, dev\n  \/other\/\.turbo\/cache\nBackend controls · Running$/m,
   );
   assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
   assert.match(frame, /Restart backend · Keeps runs/);
   assert.match(frame, /› Force-kill backend · Keeps runs/);
   assert.match(frame, /Clean stop · Stops runs and exits/);
-  assert.match(frame, /Clear build cache · feature/);
-  assert.match(frame, /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
+  assert.match(frame, /Dependencies: git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
+  assert.deepEqual(linkedBuildCacheRows(true, status, {}), [
+    { label: "Restart backend to load build cache details." },
+  ]);
 });
 
 test("backend database details show run snapshots and refresh after reconnection", () => {
@@ -308,11 +325,12 @@ test("backend database details show run snapshots and refresh after reconnection
         connected={connected}
         status={current}
         databaseLines={linkedDatabaseLines(connected, current)}
+        cacheRows={[{ label: "Build cache details unavailable." }]}
       />,
     );
   assert.match(
     frame(status),
-    /^Linked databases\n  scratch: prairielearn_run_a \(ephemeral; running\)\n  docker: not managed[^\n]*\nBackend controls · Running$/m,
+    /^Linked databases\n  scratch: prairielearn_run_a \(ephemeral; running\)\n  docker: not managed[^\n]*\nLinked build caches$/m,
   );
   const disconnected = frame(status, false);
   assert.doesNotMatch(disconnected, /prairielearn_run_a/);

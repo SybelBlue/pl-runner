@@ -52,11 +52,13 @@ import {
 } from "./tui-config.js";
 import { loadAutoSave, saveAutoSave } from "./tui-settings.js";
 import {
-  BACKEND_CONTROL_FIELDS,
+  BACKEND_LIFECYCLE_FIELDS,
   SETTINGS_FIELDS,
   SettingsView,
-  databasePageSize,
+  linkedBuildCacheRows,
   linkedDatabaseLines,
+  settingsListPageSizes,
+  type BuildCacheTarget,
   type SettingsField,
   type SettingsPosition,
 } from "./tui-settings-view.js";
@@ -91,7 +93,8 @@ type ProfileSaves = Record<string, ProfileSave | undefined>;
 
 type Confirmation =
   | { action: "clean-stop" }
-  | { action: "clear-cache" | "delete"; instanceId: string; name: string };
+  | { action: "clear-cache"; instanceId: string; name?: string; path?: string }
+  | { action: "delete"; instanceId: string; name: string };
 
 type ProfileEditor = EditingField & {
   instanceId: string;
@@ -173,6 +176,7 @@ export function App(): React.ReactElement {
   const [hostInspection, setHostInspection] = useState<{
     mode: LaunchConfig["mode"];
     path?: string;
+    settings: boolean;
     info: HostInspection;
   } | null>(null);
   const [directoryResults, setDirectoryResults] = useState<{
@@ -240,6 +244,9 @@ export function App(): React.ReactElement {
   const directoryMatches =
     directoryResults?.value === fieldEditor?.value ? directoryResults : null;
   const showingProfiles = !showSettings && !showHelp;
+  const settingsHostInfo = hostInspection?.settings
+    ? hostInspection.info
+    : undefined;
 
   const tabs = [...instances, null];
   const tabIndex = showSettings
@@ -258,12 +265,36 @@ export function App(): React.ReactElement {
     : Math.max(0, rows - 2);
   const databaseLines =
     showSettings && !showHelp ? linkedDatabaseLines(connected, status) : [];
-  const databaseRows = Math.min(
+  const buildCaches =
+    showSettings && !showHelp
+      ? linkedBuildCacheRows(connected, status, settingsHostInfo)
+      : [];
+  const { databaseRows, cacheRows } = settingsListPageSizes(
+    settingsRows,
     databaseLines.length,
-    databasePageSize(settingsRows),
+    buildCaches.length,
   );
   const maxDatabaseOffset = databaseLines.length - databaseRows;
   const databaseStart = Math.min(databaseOffset, maxDatabaseOffset);
+  const cacheIndex = buildCaches.findIndex(
+    ({ target }) => target?.position === settingsPosition,
+  );
+  const selectedCache = buildCaches[cacheIndex]?.target;
+  const cacheStart = windowStart(buildCaches.length, cacheIndex, cacheRows);
+  const cacheTargets = buildCaches.flatMap(({ target }) =>
+    target ? [target] : [],
+  );
+  const settingsControls = [
+    SETTINGS_FIELDS[0],
+    ...cacheTargets.map(({ position }) => position),
+    ...SETTINGS_FIELDS.slice(1),
+  ];
+  const activeSettingsField = SETTINGS_FIELDS.find(
+    (field) => field === settingsPosition,
+  );
+  const canPageSettings = selectedCache
+    ? cacheRows > 0 && buildCaches.length > cacheRows
+    : databaseRows > 0 && maxDatabaseOffset > 0;
   const logRows = Math.max(1, logWindow.clientHeight);
   const events = tail && tail.runId === run?.runId ? tail.events : EMPTY_EVENTS;
   const maxLogOffset = Math.max(0, events.length - logRows);
@@ -390,6 +421,7 @@ export function App(): React.ReactElement {
           {
             mode: inspectionMode,
             ...(inspectionPath ? { path: resolvePath(inspectionPath) } : {}),
+            ...(showSettings ? { includeBuildCaches: true } : {}),
           },
           { autoStart: false },
         );
@@ -397,6 +429,7 @@ export function App(): React.ReactElement {
           setHostInspection({
             mode: inspectionMode,
             path: inspectionPath,
+            settings: showSettings,
             info,
           });
       } catch {
@@ -677,7 +710,10 @@ export function App(): React.ReactElement {
     }
   };
 
-  const controlBackend = async (action: BackendAction, instanceId?: string) => {
+  const controlBackend = async (
+    action: BackendAction,
+    cache?: { instanceId: string; expectedPath?: string },
+  ) => {
     if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
     backendActionInFlight.current = true;
     setBackendBusy(true);
@@ -687,11 +723,10 @@ export function App(): React.ReactElement {
     requestRefresh();
     try {
       if (action === "clear-cache") {
-        const result = await requestBackend(
-          "backend.clearCache",
-          { instanceId },
-          { autoStart: false },
-        );
+        if (!cache) throw new Error("Select a linked build cache first.");
+        const result = await requestBackend("backend.clearCache", cache, {
+          autoStart: false,
+        });
         setBackendMessage(`Cleared shared build cache at ${result.path}`);
       } else if (action === "restart") {
         const next = await restartBackend(
@@ -700,6 +735,7 @@ export function App(): React.ReactElement {
         setBackendPollingPaused(false);
         setStatus(next);
         setConnected(true);
+        setHostInspection(null);
         setBackendMessage(`Backend restarted (pid ${next.backend.pid}).`);
       } else if (action === "clean-stop") {
         await cleanStopBackend();
@@ -776,6 +812,10 @@ export function App(): React.ReactElement {
     setInputPrompt(next);
   };
 
+  const confirmCacheClear = ({ instanceId, path }: BuildCacheTarget) => {
+    updateInputPrompt({ action: "clear-cache", instanceId, path });
+  };
+
   const activateSettingsField = async (field: SettingsField) => {
     if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
     setNotice(null);
@@ -785,16 +825,7 @@ export function App(): React.ReactElement {
     }
 
     if (showSettings) setSettingsPosition(field);
-    if (field === "clear-cache") {
-      if (!connected) throw new Error(BACKEND_DISCONNECTED);
-      if (!selectedGitProfile) throw new Error(SELECT_GIT_PROFILE);
-      openSettings(field);
-      updateInputPrompt({
-        action: field,
-        instanceId: selectedGitProfile.id,
-        name: selectedGitProfile.name,
-      });
-    } else if (field === "clean-stop") {
+    if (field === "clean-stop") {
       if (!connected) throw new Error(BACKEND_DISCONNECTED);
       checkCanClose(field);
       openSettings(field);
@@ -829,7 +860,9 @@ export function App(): React.ReactElement {
         if (confirmed.action === "clean-stop") checkCanClose("clean-stop");
         await controlBackend(
           confirmed.action,
-          confirmed.action === "clear-cache" ? confirmed.instanceId : undefined,
+          confirmed.action === "clear-cache"
+            ? { instanceId: confirmed.instanceId, expectedPath: confirmed.path }
+            : undefined,
         );
       }
     } catch (error) {
@@ -883,8 +916,23 @@ export function App(): React.ReactElement {
             throw new Error(BACKEND_BUSY_NOTICE);
           if (args) setDatabaseOffset(0);
           openSettings("databases");
+        } else if (args === "clear-cache") {
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
+          if (!connected) throw new Error(BACKEND_DISCONNECTED);
+          if (!selectedGitProfile) throw new Error(SELECT_GIT_PROFILE);
+          const cache = settingsHostInfo?.buildCaches?.find(({ profiles }) =>
+            profiles.some(({ id }) => id === selectedGitProfile.id),
+          );
+          openSettings(cache?.path ? `cache:${cache.path}` : "databases");
+          updateInputPrompt({
+            action: "clear-cache",
+            instanceId: selectedGitProfile.id,
+            name: selectedGitProfile.name,
+            path: cache?.path ?? undefined,
+          });
         } else {
-          const action = BACKEND_CONTROL_FIELDS.find((name) => name === args);
+          const action = BACKEND_LIFECYCLE_FIELDS.find((name) => name === args);
           if (!action) throw new Error("Unknown backend command · :help");
           await activateSettingsField(action);
         }
@@ -1181,36 +1229,42 @@ export function App(): React.ReactElement {
         const direction = key.upArrow ? -1 : 1;
         setSettingsPosition((current) => {
           if (current === "databases")
-            return key.upArrow ? "auto-save" : "restart";
-          const index = SETTINGS_FIELDS.indexOf(current) + direction;
-          return SETTINGS_FIELDS[
-            Math.max(0, Math.min(index, SETTINGS_FIELDS.length - 1))
+            return settingsControls[key.upArrow ? 0 : 1]!;
+          const index = settingsControls.indexOf(current) + direction;
+          return settingsControls[
+            Math.max(0, Math.min(index, settingsControls.length - 1))
           ]!;
         });
-      } else if (
-        (key.pageUp || key.pageDown) &&
-        databaseRows > 0 &&
-        maxDatabaseOffset > 0
-      ) {
-        const delta = key.pageUp ? -databaseRows : databaseRows;
-        setSettingsPosition("databases");
-        setDatabaseOffset((offset) =>
-          Math.max(
-            0,
-            Math.min(
-              maxDatabaseOffset,
-              Math.min(offset, maxDatabaseOffset) + delta,
+      } else if ((key.pageUp || key.pageDown) && canPageSettings) {
+        const direction = key.pageUp ? -1 : 1;
+        if (selectedCache) {
+          const index =
+            cacheTargets.indexOf(selectedCache) + direction * cacheRows;
+          setSettingsPosition(
+            cacheTargets[Math.max(0, Math.min(index, cacheTargets.length - 1))]!
+              .position,
+          );
+        } else {
+          setSettingsPosition("databases");
+          setDatabaseOffset((offset) =>
+            Math.max(
+              0,
+              Math.min(
+                maxDatabaseOffset,
+                Math.min(offset, maxDatabaseOffset) + direction * databaseRows,
+              ),
             ),
-          ),
-        );
-      } else if (
-        !backendActionInFlight.current &&
-        settingsPosition !== "databases" &&
-        (key.return || (space && settingsPosition === "auto-save"))
-      ) {
-        void activateSettingsField(settingsPosition).catch((error: unknown) =>
-          setNotice(message(error)),
-        );
+          );
+        }
+      } else if (!backendActionInFlight.current) {
+        if (key.return && selectedCache) confirmCacheClear(selectedCache);
+        else if (
+          activeSettingsField &&
+          (key.return || (space && activeSettingsField === "auto-save"))
+        )
+          void activateSettingsField(activeSettingsField).catch(
+            (error: unknown) => setNotice(message(error)),
+          );
       }
       return;
     }
@@ -1334,19 +1388,14 @@ export function App(): React.ReactElement {
               status={status}
               dependencies={hostInspection?.info.dependencies}
               busy={backendBusy}
-              gitProfileName={selectedGitProfile?.name}
               unavailable={{
                 "clean-stop": connected ? undefined : BACKEND_DISCONNECTED,
-                "clear-cache": !connected
-                  ? BACKEND_DISCONNECTED
-                  : selectedGitProfile
-                    ? undefined
-                    : SELECT_GIT_PROFILE,
               }}
               databaseLines={databaseLines.slice(
                 databaseStart,
                 databaseStart + databaseRows,
               )}
+              cacheRows={buildCaches.slice(cacheStart, cacheStart + cacheRows)}
               rows={settingsRows}
             />
           </Box>
@@ -1509,8 +1558,8 @@ export function App(): React.ReactElement {
               : showHelp
                 ? ":back return · :help commands"
                 : showSettings
-                  ? maxDatabaseOffset > 0 && databaseRows > 0
-                    ? "↑/↓ select · Enter activate · PgUp/PgDn databases · :back"
+                  ? canPageSettings
+                    ? `↑/↓ select · Enter activate · PgUp/PgDn ${selectedCache ? "caches" : "databases"} · :back`
                     : "↑/↓ select · Enter activate · Space toggle · :back"
                   : save?.state === "dirty"
                     ? ":w write · :revert discard · :help commands"
@@ -1565,7 +1614,9 @@ function confirmationMessage(confirmation: Confirmation): string {
   return confirmation.action === "delete"
     ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
     : confirmation.action === "clear-cache"
-      ? `Clear the shared Turbo build cache for “${confirmation.name}”?`
+      ? confirmation.path
+        ? `Clear the Turbo build cache at “${confirmation.path}”?`
+        : `Clear the shared Turbo build cache for “${confirmation.name}”?`
       : "Stop all managed instances and the backend?";
 }
 
@@ -1691,7 +1742,9 @@ function CommandHelp(): React.ReactElement {
       <Text dimColor>
         Settings · ↑/↓ select · Enter activate · Space toggle
       </Text>
-      <Text dimColor>PgUp/PgDn page through linked databases in Settings</Text>
+      <Text dimColor>
+        PgUp/PgDn page through linked databases or build caches
+      </Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
       <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>
     </Box>

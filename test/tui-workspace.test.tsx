@@ -110,6 +110,7 @@ test(
             name: string;
             config: LaunchConfig;
             path?: string;
+            includeBuildCaches?: boolean;
           };
         };
         const reply = (result: unknown) =>
@@ -132,6 +133,27 @@ test(
             internetAvailable,
             currentBranch: "main",
             localBranches: ["main", "feature"],
+            ...(payload.includeBuildCaches
+              ? {
+                  buildCaches: [
+                    {
+                      path: "/main/.turbo/cache",
+                      profiles: [
+                        { id: "0", name: "alpha" },
+                        { id: "1", name: "beta" },
+                      ],
+                    },
+                    {
+                      path: "/branch/.turbo/cache",
+                      profiles: [{ id: "2", name: "gamma" }],
+                    },
+                    {
+                      path: "/other/.turbo/cache",
+                      profiles: [{ id: "7", name: "omega" }],
+                    },
+                  ],
+                }
+              : {}),
           });
         } else if (type === "logs.tail")
           reply(
@@ -306,6 +328,7 @@ test(
         frame(),
         /UI\n› Auto-save · On\nLinked databases\n  alpha: main/,
       );
+      await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
 
       resize(64, 6);
       await waitFor(
@@ -324,9 +347,15 @@ test(
       key("\u001b[A");
       await waitFor(/› Auto-save · On/);
       key("\u001b[B");
-      await waitFor(/› Restart backend/);
-      key("\u001b[B".repeat(3));
-      await waitFor(/› Clear build cache · omega/);
+      await waitFor(/Linked build caches\n› shared: alpha, beta\n  gamma/);
+      key("\u001b[6~");
+      await waitFor(/^› omega$/m);
+      key("\r");
+      await waitFor(
+        /Clear the Turbo build cache at “\/other\/\.turbo\/cache”\?/,
+      );
+      key("n");
+      await waitFor(() => !/\[y\/N\]/.test(frame()));
       resize(144, 28);
 
       key(right);
@@ -583,7 +612,7 @@ test(
       await waitFor(
         () =>
           backendInspections > previousBackendInspections &&
-          /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
+          /Dependencies: git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
       );
       command("t alpha-edited");
       await waitFor(
@@ -630,9 +659,16 @@ test(
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
       command("b");
       await waitFor(/^Linked databases$/m);
-      key("\u001b[B".repeat(4));
-      await waitFor(/› Clear build cache · Select a Git profile first/);
+      await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
+      key("\u001b[B");
+      await waitFor(/^› shared: alpha, beta$/m);
       key("\r");
+      await waitFor(
+        /Clear the Turbo build cache at “\/main\/\.turbo\/cache”\?/,
+      );
+      key("n");
+      await waitFor(() => !/\[y\/N\]/.test(frame()));
+      command("backend clear-cache");
       await waitFor(/^Select a Git profile first\.$/m);
       assert.doesNotMatch(frame(), /\[y\/N\]/);
       command("back");

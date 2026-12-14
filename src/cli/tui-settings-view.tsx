@@ -6,16 +6,23 @@ import type { SupervisorStatus } from "../core/types.js";
 import { BACKEND_ACTIONS } from "./tui-commands.js";
 import { windowStart } from "./tui-config.js";
 
-export const BACKEND_CONTROL_FIELDS = BACKEND_ACTIONS.map(
+export const BACKEND_LIFECYCLE_FIELDS = BACKEND_ACTIONS.map(
   ({ name }) => name,
-).filter((name) => name !== "databases");
-type BackendControlField = (typeof BACKEND_CONTROL_FIELDS)[number];
+).filter((name) => name !== "databases" && name !== "clear-cache");
+type BackendControlField = (typeof BACKEND_LIFECYCLE_FIELDS)[number];
 export const SETTINGS_FIELDS = [
   "auto-save",
-  ...BACKEND_CONTROL_FIELDS,
+  ...BACKEND_LIFECYCLE_FIELDS,
 ] as const;
 export type SettingsField = (typeof SETTINGS_FIELDS)[number];
-export type SettingsPosition = SettingsField | "databases";
+type CachePosition = `cache:${string}`;
+export type SettingsPosition = SettingsField | "databases" | CachePosition;
+export type BuildCacheTarget = {
+  path: string;
+  instanceId: string;
+  position: CachePosition;
+};
+type BuildCacheRow = { label: string; target?: BuildCacheTarget };
 type UnavailableBackendActions = Partial<
   Record<BackendControlField, string | undefined>
 >;
@@ -24,7 +31,6 @@ const BACKEND_LABELS: Record<BackendControlField, string> = {
   restart: "Restart backend",
   kill: "Force-kill backend",
   "clean-stop": "Clean stop",
-  "clear-cache": "Clear build cache",
 };
 
 export function linkedDatabaseLines(
@@ -39,11 +45,65 @@ export function linkedDatabaseLines(
   );
 }
 
-export function databasePageSize(rows: number): number {
-  if (rows <= 3) return Math.max(0, Math.min(1, rows - 1));
-  // Three section headings and up to two backend diagnostics take extra rows.
-  const menuRows = SETTINGS_FIELDS.length + 5;
-  return Math.max(2, rows - menuRows);
+export function linkedBuildCacheRows(
+  connected: boolean,
+  status: SupervisorStatus | null,
+  inspection: Pick<HostInspection, "buildCaches"> | undefined,
+): BuildCacheRow[] {
+  if (!connected || !status)
+    return [
+      { label: "Build cache details unavailable · backend not connected" },
+    ];
+  if (!status.instances.some(({ config }) => config.mode === "git"))
+    return [{ label: "No Git profiles configured." }];
+  if (!inspection) return [{ label: "Build cache details unavailable." }];
+  if (!inspection.buildCaches)
+    return [{ label: "Restart backend to load build cache details." }];
+  if (inspection.buildCaches.length === 0)
+    return [{ label: "No linked build caches." }];
+  return inspection.buildCaches.map(({ path, profiles }) => {
+    const names = profiles
+      .map(({ name }) => name?.trim() ?? "")
+      .filter(Boolean);
+    const instanceId = profiles[0]?.id;
+    if (!path)
+      return {
+        label: names.length
+          ? `${names.join(", ")} · Cache location unavailable`
+          : "Cache location unavailable",
+      };
+    const label =
+      profiles.length > 1 && names.length
+        ? `shared: ${names.join(", ")}`
+        : (names[0] ?? path);
+    return {
+      label,
+      target: instanceId
+        ? { path, instanceId, position: `cache:${path}` }
+        : undefined,
+    };
+  });
+}
+
+export function settingsListPageSizes(
+  rows: number,
+  databaseCount: number,
+  cacheCount: number,
+): { databaseRows: number; cacheRows: number } {
+  // Four headings and up to two diagnostics accompany the controls.
+  const available = Math.max(4, rows - (SETTINGS_FIELDS.length + 6));
+  const share = Math.floor(available / 2);
+  const databaseRows = Math.min(
+    databaseCount,
+    Math.max(0, rows === 2 ? 1 : rows - 2),
+    Math.max(share, available - cacheCount),
+  );
+  const cacheRows = Math.min(
+    cacheCount,
+    Math.max(0, rows - 1),
+    Math.max(share, available - databaseRows),
+  );
+  return { databaseRows, cacheRows };
 }
 
 export function SettingsView({
@@ -53,9 +113,9 @@ export function SettingsView({
   status,
   dependencies,
   busy = false,
-  gitProfileName,
   unavailable = {},
   databaseLines,
+  cacheRows,
   rows = Infinity,
 }: {
   position: SettingsPosition;
@@ -64,13 +124,13 @@ export function SettingsView({
   status: SupervisorStatus | null;
   dependencies?: HostInspection["dependencies"];
   busy?: boolean;
-  gitProfileName?: string;
   unavailable?: UnavailableBackendActions;
   databaseLines: string[];
+  cacheRows: BuildCacheRow[];
   rows?: number;
 }): React.ReactElement {
   const renderField = (
-    field: SettingsField,
+    field: SettingsField | CachePosition,
     label: string,
     value?: string,
     hint?: string,
@@ -90,7 +150,10 @@ export function SettingsView({
     kill: "Keeps runs",
     "clean-stop": "Stops runs and exits",
   };
-  const menu: { position?: SettingsPosition; content: ReactNode }[] = [
+  const menu: {
+    position?: SettingsPosition | "build-caches";
+    content: ReactNode;
+  }[] = [
     {
       content: (
         <Text key="ui" bold color="cyan" wrap="truncate-end">
@@ -123,6 +186,25 @@ export function SettingsView({
       ),
     })),
     {
+      position: "build-caches",
+      content: (
+        <Text key="build-caches" bold color="cyan" wrap="truncate-end">
+          Linked build caches
+        </Text>
+      ),
+    },
+    ...cacheRows.map(({ label, target }, index) => ({
+      position: target?.position,
+      content: target ? (
+        renderField(target.position, label)
+      ) : (
+        <Text key={`cache-${index}`} wrap="truncate-end">
+          {"  "}
+          {label}
+        </Text>
+      ),
+    })),
+    {
       content: (
         <Text key="backend" bold color="cyan" wrap="truncate-end">
           Backend controls · {connected ? "Running" : "Not connected"}
@@ -139,19 +221,25 @@ export function SettingsView({
       ),
     });
   }
-  for (const name of BACKEND_CONTROL_FIELDS) {
+  for (const name of BACKEND_LIFECYCLE_FIELDS) {
     menu.push({
       position: name,
       content: renderField(
         name,
         BACKEND_LABELS[name],
-        name === "clear-cache" ? gitProfileName : undefined,
+        undefined,
         unavailable[name] ?? hints[name],
         Boolean(unavailable[name]),
       ),
     });
   }
-  const currentRow = menu.findIndex((row) => row.position === position);
+  const cacheHeadingRow = menu.findIndex(
+    (row) => row.position === "build-caches",
+  );
+  const currentRow = Math.max(
+    0,
+    menu.findIndex((row) => row.position === position),
+  );
   const databaseSectionRows = 1 + databaseLines.length;
   // Keep the database page together when opening Settings or paging the list.
   const visibleRows =
@@ -160,10 +248,12 @@ export function SettingsView({
       : position === "auto-save" && databaseSectionRows < rows
         ? 1 + databaseSectionRows
         : 1;
-  const start = Math.max(
-    windowStart(menu.length, currentRow, rows),
-    currentRow + visibleRows - rows,
-  );
+  const centeredStart = windowStart(menu.length, currentRow, rows);
+  const cachePageEnd = cacheHeadingRow + 1 + cacheRows.length;
+  const start =
+    position.startsWith("cache:") && cacheRows.length + 1 <= rows
+      ? Math.min(cacheHeadingRow, Math.max(centeredStart, cachePageEnd - rows))
+      : Math.max(centeredStart, currentRow + visibleRows - rows);
   if (connected && dependencies) {
     menu.push({
       content: (

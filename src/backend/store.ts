@@ -169,9 +169,13 @@ export async function deleteInstanceRuns(
   );
 }
 
+export function turboCachePath(mainWorktree: string): string {
+  return path.join(mainWorktree, ".turbo", "cache");
+}
+
 export async function clearTurboCache(mainWorktree: string): Promise<string> {
   const turboDirectory = path.join(mainWorktree, ".turbo");
-  const cacheDirectory = path.join(turboDirectory, "cache");
+  const cacheDirectory = turboCachePath(mainWorktree);
   try {
     for (const directory of [turboDirectory, cacheDirectory]) {
       const stat = await fs.lstat(directory);

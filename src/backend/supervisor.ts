@@ -39,6 +39,7 @@ import {
   type BackendPayload,
   type BackendResult,
   type HostInspection,
+  type LinkedBuildCache,
   type ProtocolErrorCode,
 } from "../core/protocol.js";
 import {
@@ -48,6 +49,7 @@ import {
   loadWorkerState,
   pruneRunHistory,
   saveSupervisorState,
+  turboCachePath,
   workerRequestFile,
 } from "./store.js";
 import type {
@@ -350,10 +352,16 @@ export class Supervisor {
     }
   }
 
-  inspectHost(
+  async inspectHost(
     input: BackendPayload<"host.inspect">,
   ): Promise<BackendResult<"host.inspect">> {
-    return this.dependencies.host.inspect(input);
+    const inspection = this.dependencies.host.inspect(input);
+    if (!input.includeBuildCaches) return inspection;
+    const [info, buildCaches] = await Promise.all([
+      inspection,
+      this.linkedBuildCaches(),
+    ]);
+    return { ...info, buildCaches };
   }
 
   async tailLogs(
@@ -405,14 +413,7 @@ export class Supervisor {
       const checkouts = selected.flatMap(({ config }) =>
         config.mode === "git" ? [config.path] : [],
       );
-      const roots = new Map<string, Promise<string>>();
-      const resolveMainWorktree = (checkout: string) => {
-        const cached = roots.get(checkout);
-        if (cached) return cached;
-        const root = this.dependencies.host.mainWorktreePath(checkout);
-        roots.set(checkout, root);
-        return root;
-      };
+      const resolveMainWorktree = this.mainWorktreeResolver();
       const [repository, ...otherRepositories] = new Set(
         await Promise.all(checkouts.map(resolveMainWorktree)),
       );
@@ -425,6 +426,14 @@ export class Supervisor {
         throw new SupervisorError(
           "INVALID_CONFIG",
           "select a Git instance with --instance to choose a repository",
+        );
+      if (
+        input.expectedPath &&
+        input.expectedPath !== turboCachePath(repository)
+      )
+        throw new SupervisorError(
+          "INVALID_CONFIG",
+          "The linked build cache changed. Select it again.",
         );
 
       const active = await Promise.all(
@@ -452,6 +461,49 @@ export class Supervisor {
         path: await this.dependencies.persistence.clearCache(repository),
       };
     });
+  }
+
+  private async linkedBuildCaches(): Promise<LinkedBuildCache[]> {
+    const resolveMainWorktree = this.mainWorktreeResolver();
+    const entries = await Promise.all(
+      this.state.instances.flatMap(({ id, name, config }) =>
+        config.mode === "git"
+          ? [
+              resolveMainWorktree(config.path).then(
+                (root) => ({
+                  profile: { id, name },
+                  path: turboCachePath(root),
+                }),
+                () => ({ profile: { id, name }, path: null }),
+              ),
+            ]
+          : [],
+      ),
+    );
+    const caches: LinkedBuildCache[] = [];
+    const byPath = new Map<string, LinkedBuildCache>();
+    for (const { profile, path } of entries) {
+      const existing = path ? byPath.get(path) : undefined;
+      if (existing) {
+        existing.profiles.push(profile);
+      } else {
+        const cache = { path, profiles: [profile] };
+        caches.push(cache);
+        if (path) byPath.set(path, cache);
+      }
+    }
+    return caches;
+  }
+
+  private mainWorktreeResolver(): (checkout: string) => Promise<string> {
+    const roots = new Map<string, Promise<string>>();
+    return (checkout) => {
+      const cached = roots.get(checkout);
+      if (cached) return cached;
+      const root = this.dependencies.host.mainWorktreePath(checkout);
+      roots.set(checkout, root);
+      return root;
+    };
   }
 
   shutdown(): Promise<BackendResult<"backend.shutdown">> {
