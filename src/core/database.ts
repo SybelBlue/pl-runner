@@ -7,7 +7,23 @@ export type DatabaseTarget = {
   name: string | null;
 };
 
-type LinkedDatabaseEntry = { label: string; target?: DatabaseTarget };
+export type IsolatedDatabaseTarget = {
+  instanceId: string;
+  runId: string;
+  name: string;
+};
+
+type LinkedDatabaseEntry = {
+  label: string;
+  target?: DatabaseTarget;
+  dropTarget?: IsolatedDatabaseTarget;
+};
+
+export const DATABASE_DROP_TIMEOUT_MS = 10_000;
+
+export function databaseTargetKey(target: DatabaseTarget): string {
+  return JSON.stringify([target.instanceId, target.runId, target.name]);
+}
 
 export const DATABASE_ISOLATION_MODES = [
   "main",
@@ -50,13 +66,17 @@ export function linkedDatabaseEntries(
 ): LinkedDatabaseEntry[] {
   const previous = (instance.unresolvedDatabases ?? [])
     .filter((item) => item.runId !== instance.run?.runId)
-    .map(({ runId, database }) => ({
-      label: `${instance.name}: ${database.name} (ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId})`,
-      target:
+    .map(({ runId, database }) => {
+      const target =
         database.cleanupStatus !== "dropped"
           ? { instanceId: instance.id, runId, name: database.name }
-          : undefined,
-    }));
+          : undefined;
+      return {
+        label: `${instance.name}: ${database.name} (ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId})`,
+        target,
+        dropTarget: target,
+      };
+    });
   return [currentDatabaseEntry(instance), ...previous];
 }
 
@@ -87,13 +107,16 @@ function currentDatabaseEntry(instance: InstanceStatus): LinkedDatabaseEntry {
         : run.database.ephemeral && !isActive(state)
           ? "; cleanup unknown"
           : "";
+  const dropTarget =
+    run.database.cleanupStatus !== "dropped"
+      ? { instanceId: instance.id, runId: run.runId, name: run.database.name }
+      : undefined;
   return {
     label: `${instance.name}: ${run.database.name} (${lifetime}${cleanup}; ${context})`,
     target:
-      run.database.cleanupStatus !== "dropped" &&
-      run.state !== "preparing" &&
-      run.state !== "stopping"
-        ? { instanceId: instance.id, runId: run.runId, name: run.database.name }
+      run.state !== "preparing" && run.state !== "stopping"
+        ? dropTarget
         : undefined,
+    dropTarget,
   };
 }

@@ -5,6 +5,7 @@ import { nextAvailablePort } from "../core/instances.js";
 import { migrateDatabaseIsolation } from "../core/database.js";
 import { loadSavedConfig, stateFilePath } from "./state.js";
 import { ensureRuntimePaths, runtimePaths } from "../system/paths.js";
+import { EFFECTIVE_CONFIG_FILENAME } from "../worker/prairielearn-config.js";
 import type {
   DatabaseIsolation,
   GitConfig,
@@ -131,11 +132,14 @@ export async function pruneRunHistory(
   retainedCompletedRuns = 5,
 ): Promise<void> {
   const keep = new Set<string>();
+  const keepConfig = new Set<string>();
   for (const instance of state.instances) {
     const unique = [...new Set(instance.history)];
     instance.history = unique.slice(-retainedCompletedRuns);
     for (const runId of instance.history) keep.add(runId);
     if (instance.currentRun) keep.add(instance.currentRun.runId);
+    for (const { runId } of instance.unresolvedDatabases ?? [])
+      keepConfig.add(runId);
   }
   const runsDir = runtimePaths(env).runsDir;
   let entries: string[] = [];
@@ -147,9 +151,25 @@ export async function pruneRunHistory(
   await Promise.all(
     entries
       .filter((entry) => isSafeRunId(entry) && !keep.has(entry))
-      .map((entry) =>
-        fs.rm(path.join(runsDir, entry), { recursive: true, force: true }),
-      ),
+      .map(async (entry) => {
+        const directory = path.join(runsDir, entry);
+        if (!keepConfig.has(entry)) {
+          await fs.rm(directory, { recursive: true, force: true });
+          return;
+        }
+        if (!(await fs.lstat(directory)).isDirectory()) return;
+        const files = await fs.readdir(directory);
+        await Promise.all(
+          files
+            .filter((file) => file !== EFFECTIVE_CONFIG_FILENAME)
+            .map((file) =>
+              fs.rm(path.join(directory, file), {
+                recursive: true,
+                force: true,
+              }),
+            ),
+        );
+      }),
   );
 }
 
@@ -159,6 +179,7 @@ export async function deleteInstanceRuns(
 ): Promise<void> {
   const runIds = new Set(instance.history);
   if (instance.currentRun) runIds.add(instance.currentRun.runId);
+  for (const { runId } of instance.unresolvedDatabases ?? []) runIds.add(runId);
   const runsDir = runtimePaths(env).runsDir;
   await Promise.all(
     [...runIds]

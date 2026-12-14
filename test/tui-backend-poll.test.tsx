@@ -43,6 +43,16 @@ test(
           id: "scratch",
           name: "scratch",
           config,
+          unresolvedDatabases: [
+            {
+              runId: "older-run",
+              database: {
+                name: "prairielearn_older_test",
+                ephemeral: true,
+                cleanupStatus: "drop_failed",
+              },
+            },
+          ],
           run: {
             config,
             instanceId: "scratch",
@@ -67,6 +77,7 @@ test(
     let stopRequests = 0;
     let finishCache: (() => void) | undefined;
     const cacheRequests: unknown[] = [];
+    const dropRequests: unknown[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -86,6 +97,11 @@ test(
             socket.end(
               `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
             );
+        } else if (request.type === "backend.dropDatabases") {
+          dropRequests.push(request.payload);
+          socket.end(
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { dropped: ["prairielearn_scratch_test", "prairielearn_older_test"], failed: [] } })}\n`,
+          );
         } else if (request.type === "instance.stop") {
           stopRequests += 1;
           socket.end(
@@ -164,7 +180,7 @@ test(
       assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write("\u001b[B".repeat(5));
+      view.stdin.write("\u001b[B".repeat(7));
       await waitUntil(() => /› Clean stop/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
       const cleanStopPrompt =
@@ -214,6 +230,39 @@ test(
       );
       assert.deepEqual(cacheRequests, [
         { instanceId: "scratch", expectedPath: "/pl/.turbo/cache" },
+      ]);
+      view.stdin.write("\u001b[A");
+      await waitUntil(() =>
+        /› Drop linked isolated databases/.test(view?.lastFrame() ?? ""),
+      );
+      view.stdin.write("\r");
+      const dropPrompt =
+        /Permanently drop these isolated databases\?\n  prairielearn_scratch_test\n  prairielearn_older_test[\s\S]*\[y\/N\]/;
+      await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
+      view.stdin.write("n");
+      await waitUntil(() => !dropPrompt.test(view?.lastFrame() ?? ""));
+      assert.deepEqual(dropRequests, []);
+      view.stdin.write("\r");
+      await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
+      view.stdin.write("y");
+      await waitUntil(() =>
+        /Dropped 2 linked databases\./.test(view?.lastFrame() ?? ""),
+      );
+      assert.deepEqual(dropRequests, [
+        {
+          targets: [
+            {
+              instanceId: "scratch",
+              runId: "run-1",
+              name: "prairielearn_scratch_test",
+            },
+            {
+              instanceId: "scratch",
+              runId: "older-run",
+              name: "prairielearn_older_test",
+            },
+          ],
+        },
       ]);
       view.stdin.write(":back");
       view.stdin.write("\r");

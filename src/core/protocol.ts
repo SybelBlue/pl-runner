@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { parseDatabaseIsolation } from "./database.js";
+import {
+  parseDatabaseIsolation,
+  type IsolatedDatabaseTarget,
+} from "./database.js";
 import type { PreflightDependencies } from "../system/deps.js";
 import type { DockerImageInfo } from "../worker/docker.js";
 import type {
@@ -85,6 +88,10 @@ export type BackendOperationMap = {
     payload: { instanceId?: string; expectedPath?: string };
     result: { cleared: true; path: string };
   };
+  "backend.dropDatabases": {
+    payload: { targets: IsolatedDatabaseTarget[] };
+    result: { dropped: string[]; failed: { name: string; message: string }[] };
+  };
   "instance.get": { payload: { instanceId: string }; result: InstanceStatus };
   "instance.create": {
     payload: { name: string; config: LaunchConfig };
@@ -169,6 +176,17 @@ const backendPayloadSchemas = {
   "backend.clearCache": z.object({
     instanceId: instanceIdSchema.optional(),
     expectedPath: z.string().min(1).optional(),
+  }),
+  "backend.dropDatabases": z.object({
+    targets: z
+      .array(
+        z.object({
+          instanceId: instanceIdSchema,
+          runId: z.string().regex(/^[A-Za-z0-9-]+$/u),
+          name: z.string().min(1),
+        }),
+      )
+      .min(1),
   }),
   "instance.get": z.object({ instanceId: instanceIdSchema }),
   "instance.create": z.object({

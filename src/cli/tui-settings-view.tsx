@@ -1,8 +1,10 @@
 import React, { type ReactNode } from "react";
 import { Box, Text } from "ink";
 import {
+  databaseTargetKey,
   linkedDatabaseEntries,
   type DatabaseTarget,
+  type IsolatedDatabaseTarget,
 } from "../core/database.js";
 import type { HostInspection } from "../core/protocol.js";
 import type { SupervisorStatus } from "../core/types.js";
@@ -21,10 +23,15 @@ export type SettingsField = (typeof SETTINGS_FIELDS)[number];
 type CachePosition = `cache:${string}`;
 type DatabasePosition = `database:${string}`;
 export type SettingsPosition =
-  SettingsField | "databases" | CachePosition | DatabasePosition;
+  | SettingsField
+  | "databases"
+  | "drop-databases"
+  | CachePosition
+  | DatabasePosition;
 type DatabaseRow = {
   label: string;
   target?: DatabaseTarget & { position: DatabasePosition };
+  dropTarget?: IsolatedDatabaseTarget;
 };
 export type BuildCacheTarget = {
   path: string;
@@ -51,15 +58,18 @@ export function linkedDatabaseRows(
   if (status.instances.length === 0)
     return [{ label: "No profiles configured." }];
   return status.instances.flatMap((instance) =>
-    linkedDatabaseEntries(instance).map(({ label, target }): DatabaseRow => ({
-      label,
-      target: target
-        ? {
-            ...target,
-            position: `database:${JSON.stringify([target.instanceId, target.runId, target.name])}`,
-          }
-        : undefined,
-    })),
+    linkedDatabaseEntries(instance).map(
+      ({ label, target, dropTarget }): DatabaseRow => ({
+        label,
+        dropTarget,
+        target: target
+          ? {
+              ...target,
+              position: `database:${databaseTargetKey(target)}`,
+            }
+          : undefined,
+      }),
+    ),
   );
 }
 
@@ -107,9 +117,13 @@ export function settingsListPageSizes(
   rows: number,
   databaseCount: number,
   cacheCount: number,
+  canDropDatabases: boolean,
 ): { databaseRows: number; cacheRows: number } {
-  // Four headings and up to two diagnostics accompany the controls.
-  const available = Math.max(4, rows - (SETTINGS_FIELDS.length + 6));
+  // Four headings, the drop action, and two diagnostics accompany the controls.
+  const available = Math.max(
+    4,
+    rows - (SETTINGS_FIELDS.length + 6 + Number(canDropDatabases)),
+  );
   const share = Math.floor(available / 2);
   const databaseRows = Math.min(
     databaseCount,
@@ -133,6 +147,7 @@ export function SettingsView({
   busy = false,
   unavailable = {},
   databaseRows,
+  canDropDatabases = false,
   cacheRows,
   rows = Infinity,
 }: {
@@ -144,11 +159,12 @@ export function SettingsView({
   busy?: boolean;
   unavailable?: UnavailableBackendActions;
   databaseRows: DatabaseRow[];
+  canDropDatabases?: boolean;
   cacheRows: BuildCacheRow[];
   rows?: number;
 }): React.ReactElement {
   const renderField = (
-    field: SettingsField | CachePosition | DatabasePosition,
+    field: SettingsField | "drop-databases" | CachePosition | DatabasePosition,
     label: string,
     value?: string,
     hint?: string,
@@ -206,6 +222,17 @@ export function SettingsView({
         </Text>
       ),
     })),
+    ...(canDropDatabases
+      ? [
+          {
+            position: "drop-databases" as const,
+            content: renderField(
+              "drop-databases",
+              "Drop linked isolated databases",
+            ),
+          },
+        ]
+      : []),
     {
       position: "build-caches",
       content: (

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DATABASE_DROP_TIMEOUT_MS } from "../core/database.js";
 import { runCommand } from "../system/process.js";
 import { expandHome } from "../system/path.js";
 import type { DatabaseIsolation, Logger } from "../core/types.js";
@@ -18,6 +19,8 @@ export type EffectiveConfig = {
   databaseName: string | null;
   postgresqlEnv: NodeJS.ProcessEnv;
 };
+
+export const EFFECTIVE_CONFIG_FILENAME = "prairielearn-config.json";
 
 export async function writeEffectivePrairieLearnConfig(options: {
   launchPath: string;
@@ -77,7 +80,7 @@ export function readEffectivePrairieLearnConfig(
 }
 
 function effectiveConfigPath(runDir: string): string {
-  return path.join(runDir, "prairielearn-config.json");
+  return path.join(runDir, EFFECTIVE_CONFIG_FILENAME);
 }
 
 export function explicitPostgresEnvironment(
@@ -217,6 +220,32 @@ export async function dropEphemeralDatabase(
   );
   if (drop.status !== 0)
     throw new Error(drop.stderr.trim() || `dropdb exited with ${drop.status}`);
+}
+
+export async function dropLinkedDatabase(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  explicit: NodeJS.ProcessEnv,
+): Promise<void> {
+  // Use the same connection settings as creation, with PostgreSQL's normal
+  // protection against dropping databases that have open connections.
+  const user = explicit.PGUSER?.trim() ? explicit.PGUSER : "postgres";
+  const drop = await runPostgresCommand(
+    "dropdb",
+    [
+      "--no-password",
+      "--if-exists",
+      "--maintenance-db=postgres",
+      "-U",
+      user,
+      "--",
+      name,
+    ],
+    { env: { ...env, ...explicit }, timeoutMs: DATABASE_DROP_TIMEOUT_MS },
+  );
+  if (drop.status === 127) throw new Error("Install dropdb or add it to PATH.");
+  if (drop.status !== 0)
+    throw new Error(drop.stderr.trim() || `dropdb exited with ${drop.status}.`);
 }
 
 function runPostgresCommand(

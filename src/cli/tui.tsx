@@ -75,7 +75,11 @@ import {
   type HostInspection,
 } from "../core/protocol.js";
 import { formatRunEventPrefix } from "../worker/event-log.js";
-import type { DatabaseTarget } from "../core/database.js";
+import {
+  DATABASE_DROP_TIMEOUT_MS,
+  type DatabaseTarget,
+  type IsolatedDatabaseTarget,
+} from "../core/database.js";
 import type { DOMElement } from "ink";
 import type {
   InstanceStatus,
@@ -86,7 +90,10 @@ import type {
 } from "../core/types.js";
 
 type LogColor = "cyan" | "green" | "yellow" | "red" | undefined;
-type BackendAction = "kill" | "restart" | "clean-stop" | "clear-cache";
+type BackendAction =
+  | { action: "kill" | "restart" | "clean-stop" }
+  | { action: "clear-cache"; instanceId: string; expectedPath?: string }
+  | { action: "drop-databases"; targets: IsolatedDatabaseTarget[] };
 
 type ProfileSave = { draft: ProfileDraft } & (
   { state: "dirty" | "saving" } | { state: "failed"; error: string }
@@ -95,6 +102,7 @@ type ProfileSaves = Record<string, ProfileSave | undefined>;
 
 type Confirmation =
   | { action: "clean-stop" }
+  | { action: "drop-databases"; targets: IsolatedDatabaseTarget[] }
   | { action: "clear-cache"; instanceId: string; name?: string; path?: string }
   | { action: "delete"; instanceId: string; name: string };
 
@@ -193,6 +201,9 @@ export function App(): React.ReactElement {
   const prompt = inputPrompt && "text" in inputPrompt ? inputPrompt : null;
   const confirmation =
     inputPrompt && "action" in inputPrompt ? inputPrompt : null;
+  const dropConfirmation =
+    confirmation?.action === "drop-databases" ? confirmation : null;
+  const [dropReviewOffset, setDropReviewOffset] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsPosition, setSettingsPosition] =
@@ -268,6 +279,19 @@ export function App(): React.ReactElement {
     : Math.max(0, rows - 2);
   const databases =
     showSettings && !showHelp ? linkedDatabaseRows(connected, status) : [];
+  const dropTargets = databases.flatMap(({ dropTarget }) =>
+    dropTarget ? [dropTarget] : [],
+  );
+  const dropReviewLines = databaseReviewLines(
+    dropConfirmation?.targets ?? [],
+    columns,
+  );
+  const dropReviewRows = Math.max(1, rows - 3);
+  const maxDropReviewOffset = Math.max(
+    0,
+    dropReviewLines.length - dropReviewRows,
+  );
+  const dropReviewStart = Math.min(dropReviewOffset, maxDropReviewOffset);
   const buildCaches =
     showSettings && !showHelp
       ? linkedBuildCacheRows(connected, status, settingsHostInfo)
@@ -276,6 +300,7 @@ export function App(): React.ReactElement {
     settingsRows,
     databases.length,
     buildCaches.length,
+    dropTargets.length > 0,
   );
   const databaseIndex = databases.findIndex(
     ({ target }) => target?.position === settingsPosition,
@@ -303,6 +328,7 @@ export function App(): React.ReactElement {
   const settingsControls = [
     SETTINGS_FIELDS[0],
     ...databaseTargets.map(({ position }) => position),
+    ...(dropTargets.length ? (["drop-databases"] as const) : []),
     ...cacheTargets.map(({ position }) => position),
     ...SETTINGS_FIELDS.slice(1),
   ];
@@ -727,10 +753,7 @@ export function App(): React.ReactElement {
     }
   };
 
-  const controlBackend = async (
-    action: BackendAction,
-    cache?: { instanceId: string; expectedPath?: string },
-  ) => {
+  const controlBackend = async (action: BackendAction) => {
     if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
     backendActionInFlight.current = true;
     setBackendBusy(true);
@@ -739,13 +762,34 @@ export function App(): React.ReactElement {
     setPollError(null);
     requestRefresh();
     try {
-      if (action === "clear-cache") {
-        if (!cache) throw new Error("Select a linked build cache first.");
-        const result = await requestBackend("backend.clearCache", cache, {
-          autoStart: false,
-        });
+      if (action.action === "clear-cache") {
+        const result = await requestBackend(
+          "backend.clearCache",
+          { instanceId: action.instanceId, expectedPath: action.expectedPath },
+          { autoStart: false },
+        );
         setBackendMessage(`Cleared shared build cache at ${result.path}`);
-      } else if (action === "restart") {
+      } else if (action.action === "drop-databases") {
+        const result = await requestBackend(
+          "backend.dropDatabases",
+          { targets: action.targets },
+          {
+            autoStart: false,
+            timeoutMs:
+              30_000 + action.targets.length * DATABASE_DROP_TIMEOUT_MS,
+          },
+        );
+        if (result.dropped.length)
+          setBackendMessage(
+            `Dropped ${result.dropped.length} linked database${result.dropped.length === 1 ? "" : "s"}.`,
+          );
+        if (result.failed.length)
+          setBackendError(
+            result.failed
+              .map(({ name, message }) => `${name} · ${message}`)
+              .join("\n"),
+          );
+      } else if (action.action === "restart") {
         const next = await restartBackend(
           connected ? status?.backend.pid : undefined,
         );
@@ -754,7 +798,7 @@ export function App(): React.ReactElement {
         setConnected(true);
         setHostInspection(null);
         setBackendMessage(`Backend restarted (pid ${next.backend.pid}).`);
-      } else if (action === "clean-stop") {
+      } else if (action.action === "clean-stop") {
         await cleanStopBackend();
         exit();
       } else {
@@ -770,7 +814,13 @@ export function App(): React.ReactElement {
         );
       }
     } catch (error) {
-      setBackendError(message(error));
+      setBackendError(
+        action.action === "drop-databases" &&
+          error instanceof RemoteError &&
+          error.code === "NOT_FOUND"
+          ? "Restart backend to enable dropping linked databases."
+          : message(error),
+      );
     } finally {
       backendActionInFlight.current = false;
       setBackendBusy(false);
@@ -888,7 +938,7 @@ export function App(): React.ReactElement {
     } else {
       checkNoProfileWrites();
       openSettings(field);
-      await controlBackend(field);
+      await controlBackend({ action: field });
     }
   };
 
@@ -914,10 +964,13 @@ export function App(): React.ReactElement {
       } else {
         if (confirmed.action === "clean-stop") checkCanClose("clean-stop");
         await controlBackend(
-          confirmed.action,
           confirmed.action === "clear-cache"
-            ? { instanceId: confirmed.instanceId, expectedPath: confirmed.path }
-            : undefined,
+            ? {
+                action: confirmed.action,
+                instanceId: confirmed.instanceId,
+                expectedPath: confirmed.path,
+              }
+            : confirmed,
         );
       }
     } catch (error) {
@@ -1125,6 +1178,14 @@ export function App(): React.ReactElement {
       } else if (answer === "y") {
         updateInputPrompt(null);
         void executeConfirmation(entered);
+      } else if (
+        entered.action === "drop-databases" &&
+        (key.pageUp || key.pageDown)
+      ) {
+        const delta = key.pageUp ? -dropReviewRows : dropReviewRows;
+        setDropReviewOffset(
+          Math.max(0, Math.min(dropReviewStart + delta, maxDropReviewOffset)),
+        );
       }
       return;
     }
@@ -1312,6 +1373,13 @@ export function App(): React.ReactElement {
           );
         else if (key.return && selectedCache) confirmCacheClear(selectedCache);
         else if (
+          key.return &&
+          settingsPosition === "drop-databases" &&
+          dropTargets.length
+        ) {
+          setDropReviewOffset(0);
+          updateInputPrompt({ action: "drop-databases", targets: dropTargets });
+        } else if (
           activeSettingsField &&
           (key.return || (space && activeSettingsField === "auto-save"))
         )
@@ -1397,7 +1465,9 @@ export function App(): React.ReactElement {
   });
 
   const feedback = confirmation
-    ? confirmationMessage(confirmation)
+    ? dropConfirmation
+      ? null
+      : confirmationMessage(confirmation)
     : (notice ??
       (save?.state === "failed" && showingProfiles
         ? `${save.error} · :w retry · :revert`
@@ -1415,7 +1485,26 @@ export function App(): React.ReactElement {
           saves={saves}
         />
       </Box>
-      {showHelp ? (
+      {dropConfirmation ? (
+        <Box
+          flexDirection="column"
+          flexGrow={1}
+          minHeight={0}
+          overflow="hidden"
+        >
+          <Text bold color="yellow" wrap="truncate-end">
+            {confirmationMessage(dropConfirmation)}
+          </Text>
+          {dropReviewLines
+            .slice(dropReviewStart, dropReviewStart + dropReviewRows)
+            .map((line, index) => (
+              <Text key={dropReviewStart + index} wrap="truncate-end">
+                {"  "}
+                {line}
+              </Text>
+            ))}
+        </Box>
+      ) : showHelp ? (
         <Box flexGrow={1} minHeight={0} overflow="hidden">
           <CommandHelp />
         </Box>
@@ -1445,6 +1534,7 @@ export function App(): React.ReactElement {
                 "clean-stop": connected ? undefined : BACKEND_DISCONNECTED,
               }}
               databaseRows={visibleDatabases}
+              canDropDatabases={dropTargets.length > 0}
               cacheRows={buildCaches.slice(cacheStart, cacheStart + cacheRows)}
               rows={settingsRows}
             />
@@ -1598,7 +1688,12 @@ export function App(): React.ReactElement {
       ) : null}
       <Box flexShrink={0} height={1}>
         {confirmation ? (
-          <Text color="yellow">[y/N]</Text>
+          <Text color="yellow" wrap="truncate-end">
+            [y/N]
+            {dropConfirmation && maxDropReviewOffset > 0
+              ? " · PgUp/PgDn review"
+              : ""}
+          </Text>
         ) : prompt !== null ? (
           <Text wrap="truncate-start">:{prompt.text}█</Text>
         ) : (
@@ -1665,6 +1760,8 @@ function actionErrorMessage(error: {
 }
 
 function confirmationMessage(confirmation: Confirmation): string {
+  if (confirmation.action === "drop-databases")
+    return "Permanently drop these isolated databases?";
   return confirmation.action === "delete"
     ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
     : confirmation.action === "clear-cache"
@@ -1672,6 +1769,18 @@ function confirmationMessage(confirmation: Confirmation): string {
         ? `Clear the Turbo build cache at “${confirmation.path}”?`
         : `Clear the shared Turbo build cache for “${confirmation.name}”?`
       : "Stop all managed instances and the backend?";
+}
+
+function databaseReviewLines(
+  targets: IsolatedDatabaseTarget[],
+  columns: number,
+): string[] {
+  const width = Math.max(1, columns - 2);
+  return targets.flatMap(({ name }) =>
+    Array.from({ length: Math.ceil(name.length / width) }, (_, index) =>
+      name.slice(index * width, (index + 1) * width),
+    ),
+  );
 }
 
 function logScrollOffset(

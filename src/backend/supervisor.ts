@@ -18,6 +18,7 @@ import {
   validateProjectPath,
 } from "../system/git.js";
 import { hasInternet } from "../system/internet.js";
+import { databaseTargetKey, linkedDatabaseEntries } from "../core/database.js";
 import {
   instanceNameKey,
   instanceStatus,
@@ -61,6 +62,11 @@ import type {
   WorkerState,
 } from "../core/types.js";
 import { packageVersion } from "../system/version.js";
+import {
+  dropLinkedDatabase,
+  explicitPostgresEnvironment,
+  readEffectivePrairieLearnConfig,
+} from "../worker/prairielearn-config.js";
 import type { WorkerRequest } from "../worker/worker.js";
 
 export type LogTarget = { instanceId: string; runId: string; runDir: string };
@@ -102,6 +108,7 @@ type SupervisorHost = {
   inspect(input: BackendPayload<"host.inspect">): Promise<HostInspection>;
   startDockerDaemon(): Promise<number>;
   mainWorktreePath(checkout: string): Promise<string>;
+  dropDatabase(runDir: string, name: string): Promise<void>;
 };
 
 export type SupervisorDependencies = {
@@ -440,7 +447,7 @@ export class Supervisor {
         this.state.instances.map(async ({ name, currentRun }) => {
           if (
             currentRun?.config.mode !== "git" ||
-            !mayUseBuildCache(currentRun)
+            !mayHaveLiveProcesses(currentRun)
           )
             return null;
           return (await resolveMainWorktree(currentRun.config.path)) ===
@@ -460,6 +467,77 @@ export class Supervisor {
         cleared: true,
         path: await this.dependencies.persistence.clearCache(repository),
       };
+    });
+  }
+
+  dropDatabases(
+    input: BackendPayload<"backend.dropDatabases">,
+  ): Promise<BackendResult<"backend.dropDatabases">> {
+    return this.enqueue(async () => {
+      await this.refreshUnlocked();
+      const linked = new Map(
+        this.state.instances.flatMap((instance) =>
+          linkedDatabaseEntries(instanceStatus(instance)).flatMap(
+            ({ dropTarget }) =>
+              dropTarget
+                ? [[databaseTargetKey(dropTarget), instance] as const]
+                : [],
+          ),
+        ),
+      );
+      const confirmed = new Map(
+        input.targets.map((target) => [databaseTargetKey(target), target]),
+      );
+      const plan = [...confirmed].map(([key, target]) => {
+        const instance = linked.get(key);
+        if (!instance)
+          throw new SupervisorError(
+            "INVALID_CONFIG",
+            "The linked databases changed. Review them and confirm again.",
+          );
+        const run =
+          instance.currentRun?.runId === target.runId
+            ? instance.currentRun
+            : null;
+        if (
+          run &&
+          (mayHaveLiveProcesses(run) || this.pendingRestarts.has(instance.id))
+        )
+          throw new SupervisorError(
+            "ACTIVE_INSTANCE_CONFLICT",
+            `Stop ${instance.name} before dropping its linked database.`,
+          );
+        return { target, instance, run };
+      });
+
+      const result: BackendResult<"backend.dropDatabases"> = {
+        dropped: [],
+        failed: [],
+      };
+      for (const { target, instance, run } of plan) {
+        const runDir =
+          run?.runDir ??
+          this.dependencies.persistence.historicalRunDirectory(target.runId);
+        try {
+          await this.dependencies.host.dropDatabase(runDir, target.name);
+        } catch (error) {
+          result.failed.push({
+            name: target.name,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        if (run?.database) {
+          run.database = { ...run.database, cleanupStatus: "dropped" };
+        } else {
+          instance.unresolvedDatabases = instance.unresolvedDatabases?.filter(
+            ({ runId }) => runId !== target.runId,
+          );
+        }
+        await this.dependencies.persistence.save(this.state);
+        result.dropped.push(target.name);
+      }
+      return result;
     });
   }
 
@@ -572,6 +650,11 @@ export class Supervisor {
             }
           }
           const nextRun = { ...current, ...workerState };
+          if (
+            current.database?.cleanupStatus === "dropped" &&
+            current.database.name === nextRun.database?.name
+          )
+            nextRun.database = current.database;
           return {
             instanceId: instance.id,
             runId: current.runId,
@@ -845,7 +928,7 @@ export class Supervisor {
   }
 }
 
-function mayUseBuildCache(run: RunRecord): boolean {
+function mayHaveLiveProcesses(run: RunRecord): boolean {
   if (isActive(run.state)) return true;
   if (run.errorCode !== "WORKER_RECOVERY_FAILED") return false;
   // A worker or its child process group can outlive an unreachable socket.
@@ -908,6 +991,27 @@ function defaultDependencies(env: NodeJS.ProcessEnv): SupervisorDependencies {
       inspect: inspectHost,
       startDockerDaemon: () => startDockerDaemon(true, createLogger(true)),
       mainWorktreePath,
+      async dropDatabase(runDir, name) {
+        const config = await readEffectivePrairieLearnConfig(runDir).catch(
+          () => {
+            throw new Error("Could not read the saved PrairieLearn config.");
+          },
+        );
+        if (!config)
+          throw new Error(
+            "The saved PrairieLearn connection settings are unavailable.",
+          );
+        if (config.postgresqlDatabase !== name)
+          throw new Error(
+            "The saved PrairieLearn config names a different database.",
+          );
+        const explicit = explicitPostgresEnvironment(config);
+        if (Object.values(explicit).some((value) => value?.includes("\0")))
+          throw new Error(
+            "Invalid characters in the saved PostgreSQL settings.",
+          );
+        await dropLinkedDatabase(name, env, explicit);
+      },
     },
     createId: randomUUID,
     now: () => new Date(),

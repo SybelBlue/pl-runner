@@ -21,6 +21,9 @@ const payloads = {
   "status.get": {},
   "backend.status": {},
   "backend.clearCache": { instanceId: "one", expectedPath: "/pl/.turbo/cache" },
+  "backend.dropDatabases": {
+    targets: [{ instanceId: "one", runId: "run", name: "prairielearn_test" }],
+  },
   "instance.get": { instanceId: "one" },
   "instance.create": { name: "one", config },
   "instance.update": { instanceId: "one", name: "renamed", config },
