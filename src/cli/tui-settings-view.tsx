@@ -139,20 +139,6 @@ export function SettingsView({
       ),
     });
   }
-  if (connected && dependencies) {
-    menu.push({
-      content: (
-        <Text key="dependencies" wrap="truncate-end">
-          Dependencies ·{" "}
-          {Object.entries(dependencies)
-            .map(
-              ([command, available]) => `${command} ${available ? "✓" : "✗"}`,
-            )
-            .join(" · ")}
-        </Text>
-      ),
-    });
-  }
   for (const name of BACKEND_CONTROL_FIELDS) {
     menu.push({
       position: name,
@@ -178,6 +164,20 @@ export function SettingsView({
     windowStart(menu.length, currentRow, rows),
     currentRow + visibleRows - rows,
   );
+  if (connected && dependencies) {
+    menu.push({
+      content: (
+        <Text key="dependencies" wrap="truncate-end" color="grey">
+          Dependencies:{" "}
+          {Object.entries(dependencies)
+            .map(
+              ([command, available]) => `${command} ${available ? "✓" : "✗"}`,
+            )
+            .join(" · ")}
+        </Text>
+      ),
+    });
+  }
   return (
     <Box flexDirection="column">
       {menu.slice(start, start + rows).map(({ content }) => content)}
