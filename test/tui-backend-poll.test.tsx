@@ -100,7 +100,7 @@ test(
         } else if (request.type === "backend.dropDatabases") {
           dropRequests.push(request.payload);
           socket.end(
-            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { dropped: ["prairielearn_scratch_test", "prairielearn_older_test"], failed: [] } })}\n`,
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { dropped: ["prairielearn_older_test"], failed: [] } })}\n`,
           );
         } else if (request.type === "instance.stop") {
           stopRequests += 1;
@@ -205,7 +205,6 @@ test(
           /Running · pid \d+/.test(view?.lastFrame() ?? ""),
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
-      status.instances[0]!.run!.state = "stopped";
       view.stdin.write("\u001b[A".repeat(3));
       await waitUntil(() =>
         /^› scratch \(clear cache\)$/m.test(view?.lastFrame() ?? ""),
@@ -238,12 +237,13 @@ test(
       ]);
       view.stdin.write("\u001b[A");
       await waitUntil(() =>
-        /› Drop linked isolated databases/.test(view?.lastFrame() ?? ""),
+        /› Drop leftover ephemeral databases/.test(view?.lastFrame() ?? ""),
       );
       view.stdin.write("\r");
       const dropPrompt =
-        /Permanently drop these isolated databases\?\n  prairielearn_scratch_test\n  prairielearn_older_test[\s\S]*\[y\/N\]/;
+        /Permanently drop these leftover ephemeral databases\?\n  prairielearn_older_test[\s\S]*\[y\/N\]/;
       await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
+      assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_scratch_test/);
       view.stdin.write("n");
       await waitUntil(() => !dropPrompt.test(view?.lastFrame() ?? ""));
       assert.deepEqual(dropRequests, []);
@@ -251,16 +251,11 @@ test(
       await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
       view.stdin.write("y");
       await waitUntil(() =>
-        /Dropped 2 linked databases\./.test(view?.lastFrame() ?? ""),
+        /Dropped 1 linked database\./.test(view?.lastFrame() ?? ""),
       );
       assert.deepEqual(dropRequests, [
         {
           targets: [
-            {
-              instanceId: "scratch",
-              runId: "run-1",
-              name: "prairielearn_scratch_test",
-            },
             {
               instanceId: "scratch",
               runId: "older-run",
@@ -269,6 +264,7 @@ test(
           ],
         },
       ]);
+      status.instances[0]!.run!.state = "stopped";
       view.stdin.write(":back");
       view.stdin.write("\r");
       await waitUntil(() =>

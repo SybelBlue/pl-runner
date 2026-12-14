@@ -236,7 +236,7 @@ export function SettingsView({
             position: "drop-databases" as const,
             content: renderField(
               "drop-databases",
-              "Drop linked isolated databases",
+              "Drop leftover ephemeral databases",
             ),
           },
         ]

@@ -488,13 +488,19 @@ export class Supervisor {
       const confirmed = new Map(
         input.targets.map((target) => [databaseTargetKey(target), target]),
       );
-      const plan = [...confirmed].map(([key, target]) => {
+      const result: BackendResult<"backend.dropDatabases"> = {
+        dropped: [],
+        failed: [],
+      };
+      for (const [key, target] of confirmed) {
         const instance = linked.get(key);
-        if (!instance)
-          throw new SupervisorError(
-            "INVALID_CONFIG",
-            "The linked databases changed. Review them and confirm again.",
-          );
+        if (!instance) {
+          result.failed.push({
+            name: target.name,
+            message: "This database is no longer eligible for cleanup.",
+          });
+          continue;
+        }
         const run =
           instance.currentRun?.runId === target.runId
             ? instance.currentRun
@@ -502,19 +508,13 @@ export class Supervisor {
         if (
           run &&
           (mayHaveLiveProcesses(run) || this.pendingRestarts.has(instance.id))
-        )
-          throw new SupervisorError(
-            "ACTIVE_INSTANCE_CONFLICT",
-            `Stop ${instance.name} before dropping its linked database.`,
-          );
-        return { target, instance, run };
-      });
-
-      const result: BackendResult<"backend.dropDatabases"> = {
-        dropped: [],
-        failed: [],
-      };
-      for (const { target, instance, run } of plan) {
+        ) {
+          result.failed.push({
+            name: target.name,
+            message: `Stop ${instance.name} before dropping its linked database.`,
+          });
+          continue;
+        }
         const runDir =
           run?.runDir ??
           this.dependencies.persistence.historicalRunDirectory(target.runId);

@@ -1761,7 +1761,7 @@ function actionErrorMessage(error: {
 
 function confirmationMessage(confirmation: Confirmation): string {
   if (confirmation.action === "drop-databases")
-    return "Permanently drop these isolated databases?";
+    return "Permanently drop these leftover ephemeral databases?";
   return confirmation.action === "delete"
     ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
     : confirmation.action === "clear-cache"

@@ -674,7 +674,7 @@ test("unresolved ephemeral databases remain visible after later runs and history
   );
 });
 
-test("bulk drop uses confirmed isolated databases and records partial outcomes", async () => {
+test("bulk drop cleans up only confirmed leftover ephemeral databases", async () => {
   const run = runRecord(
     "one",
     "current",
@@ -686,13 +686,13 @@ test("bulk drop uses confirmed isolated databases and records partial outcomes",
     path: "/pl",
     branch: null,
     port: 3000,
-    isolated_database: "persistent",
+    isolated_database: "ephemeral",
     force_rebuild: false,
     local_only: true,
     no_watch_upstream: true,
     quiet: true,
   };
-  run.database = { name: "prairielearn_current", ephemeral: false };
+  run.database = { name: "prairielearn_current", ephemeral: true };
   const profile = { ...instanceRecord("one", run), config: run.config };
   profile.unresolvedDatabases = [
     {
@@ -715,52 +715,103 @@ test("bulk drop uses confirmed isolated databases and records partial outcomes",
     unresolvedDatabases: [],
     config: { ...run.config, isolated_database: "off" as const },
   };
+  const persistent = runRecord("persistent", "saved", "stopped", run.updatedAt);
+  persistent.config = {
+    ...run.config,
+    port: 3001,
+    isolated_database: "persistent",
+  };
+  persistent.database = { name: "prairielearn_saved", ephemeral: false };
   const state: SupervisorState = {
     schemaVersion: 4,
     migratedLegacyConfig: true,
-    instances: [profile, shared],
+    instances: [profile, shared, instanceRecord("persistent", persistent)],
   };
   const calls: Array<{ runDir: string; name: string }> = [];
-  let failOld = true;
+  let failOther = true;
   const harness = await createHarness(state, [], {
     host: {
       async dropDatabase(runDir, name) {
         calls.push({ runDir, name });
-        if (name === "prairielearn_old" && failOld)
+        if (name === "prairielearn_other" && failOther)
           throw new Error("connection failed");
       },
     },
   });
   const before = await harness.supervisor.status();
+  const activeTarget = {
+    instanceId: "one",
+    runId: run.runId,
+    name: run.database.name,
+  };
+  const persistentTarget = {
+    instanceId: "persistent",
+    runId: persistent.runId,
+    name: persistent.database.name,
+  };
+  const oldTarget = {
+    instanceId: "one",
+    runId: "old",
+    name: "prairielearn_old",
+  };
+  const otherTarget = {
+    instanceId: "one",
+    runId: "other",
+    name: "prairielearn_other",
+  };
+  const activeEntries = linkedDatabaseEntries(before.instances[0]!);
+  const [persistentEntry] = linkedDatabaseEntries(before.instances[2]!);
+  assert.deepEqual(activeEntries[0]?.target, activeTarget);
+  assert.deepEqual(
+    activeEntries.map(({ dropTarget }) => dropTarget),
+    [undefined, oldTarget, otherTarget],
+  );
   assert.equal(
     linkedDatabaseEntries(before.instances[1]!)[0]?.dropTarget,
     undefined,
   );
-  const targets = [
-    { instanceId: "one", runId: run.runId, name: run.database.name },
-    { instanceId: "one", runId: "old", name: "prairielearn_old" },
-  ];
-  await assert.rejects(
-    harness.supervisor.dropDatabases({ targets }),
-    /Stop alpha/,
+  assert.deepEqual(persistentEntry?.target, persistentTarget);
+  assert.equal(persistentEntry?.dropTarget, undefined);
+
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({
+      targets: [activeTarget, persistentTarget, oldTarget],
+    }),
+    {
+      dropped: [oldTarget.name],
+      failed: [activeTarget, persistentTarget].map(({ name }) => ({
+        name,
+        message: "This database is no longer eligible for cleanup.",
+      })),
+    },
   );
+  assert.deepEqual(calls, [{ runDir: "/runs/old", name: oldTarget.name }]);
+
   run.state = "stopped";
   harness.workerStates.set(run.runDir, structuredClone(run));
-  await assert.rejects(
-    harness.supervisor.dropDatabases({
-      targets: [...targets, { ...targets[0]!, name: "postgres" }],
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({
+      targets: [
+        { ...activeTarget, name: "postgres" },
+        activeTarget,
+        otherTarget,
+      ],
     }),
-    /linked databases changed/i,
+    {
+      dropped: [activeTarget.name],
+      failed: [
+        {
+          name: "postgres",
+          message: "This database is no longer eligible for cleanup.",
+        },
+        { name: otherTarget.name, message: "connection failed" },
+      ],
+    },
   );
-  assert.deepEqual(calls, []);
-
-  assert.deepEqual(await harness.supervisor.dropDatabases({ targets }), {
-    dropped: ["prairielearn_current"],
-    failed: [{ name: "prairielearn_old", message: "connection failed" }],
-  });
   assert.deepEqual(calls, [
-    { runDir: run.runDir, name: "prairielearn_current" },
-    { runDir: "/runs/old", name: "prairielearn_old" },
+    { runDir: "/runs/old", name: oldTarget.name },
+    { runDir: run.runDir, name: activeTarget.name },
+    { runDir: "/runs/other", name: otherTarget.name },
   ]);
   const after = await harness.supervisor.status();
   assert.equal(after.instances[0]?.run?.database?.cleanupStatus, "dropped");
@@ -768,19 +819,21 @@ test("bulk drop uses confirmed isolated databases and records partial outcomes",
     harness.saved.at(-1)?.instances[0]?.currentRun?.database?.cleanupStatus,
     "dropped",
   );
-  failOld = false;
   assert.deepEqual(
-    await harness.supervisor.dropDatabases({ targets: [targets[1]!] }),
+    after.instances[0]?.unresolvedDatabases?.map(({ runId }) => runId),
+    ["other"],
+  );
+  failOther = false;
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({ targets: [otherTarget] }),
     {
-      dropped: ["prairielearn_old"],
+      dropped: [otherTarget.name],
       failed: [],
     },
   );
-  assert.deepEqual(
-    (await harness.supervisor.status()).instances[0]?.unresolvedDatabases?.map(
-      ({ runId }) => runId,
-    ),
-    ["other"],
+  assert.equal(
+    (await harness.supervisor.status()).instances[0]?.unresolvedDatabases,
+    undefined,
   );
 });
 

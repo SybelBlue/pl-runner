@@ -76,7 +76,7 @@ export function linkedDatabaseEntries(
         label: `${instance.name}: ${database.name}`,
         detail: `ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId}`,
         target,
-        dropTarget: target,
+        dropTarget: database.ephemeral === true ? target : undefined,
       };
     });
   return [currentDatabaseEntry(instance), ...previous];
@@ -110,17 +110,15 @@ function currentDatabaseEntry(instance: InstanceStatus): LinkedDatabaseEntry {
         : run.database.ephemeral && !isActive(state)
           ? "; cleanup unknown"
           : "";
-  const dropTarget =
+  const target =
     run.database.cleanupStatus !== "dropped"
       ? { instanceId: instance.id, runId: run.runId, name: run.database.name }
       : undefined;
   return {
     label: `${instance.name}: ${run.database.name}`,
     detail: `${lifetime}${cleanup}; ${context}`,
-    target:
-      run.state !== "preparing" && run.state !== "stopping"
-        ? dropTarget
-        : undefined,
-    dropTarget,
+    target: state !== "preparing" && state !== "stopping" ? target : undefined,
+    dropTarget:
+      run.database.ephemeral === true && !isActive(state) ? target : undefined,
   };
 }
