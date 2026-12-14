@@ -27,6 +27,7 @@ import {
 import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
 import { openRunLog } from "./log-editor.js";
 import {
+  BACKEND_ACTIONS,
   CommandCompletions,
   commandLabel,
   completeCommand,
@@ -51,7 +52,13 @@ import {
   type ProfileDraft,
 } from "./tui-config.js";
 import { loadAutoSave, saveAutoSave } from "./tui-settings.js";
-import { formatDatabaseDetails } from "../core/database.js";
+import {
+  SETTINGS_FIELDS,
+  SettingsView,
+  databasePageSize,
+  linkedDatabaseLines,
+  type SettingsField,
+} from "./tui-settings-view.js";
 import {
   completeDirectoryPath,
   displayHomeRelativePath,
@@ -100,6 +107,9 @@ const HOST_INSPECTION_INTERVAL = 5_000;
 const CONFIG_PANE_WIDTH = 52;
 const EMPTY_EVENTS: RunEvent[] = [];
 const SAVE_MARKERS = { dirty: "+", saving: "…", failed: "!" };
+const BACKEND_BUSY_NOTICE = "Wait for the backend action to finish.";
+const BACKEND_DISCONNECTED = "Backend is not connected.";
+const SELECT_GIT_PROFILE = "Select a Git profile first.";
 
 export async function launchTui(): Promise<void> {
   process.stdout.write(titlebarSequence(process.cwd()));
@@ -124,11 +134,13 @@ export function App(): React.ReactElement {
   const { columns, rows } = useWindowSize();
   const tabRef = useRef<DOMElement>(null);
   const workspaceRef = useRef<DOMElement>(null);
+  const settingsRef = useRef<DOMElement>(null);
   const logPaneRef = useRef<DOMElement>(null);
   const logWindowRef = useRef<DOMElement>(null);
   const logContentRef = useRef<DOMElement>(null);
   const tabBar = useBoxMetrics(tabRef);
   const workspace = useBoxMetrics(workspaceRef);
+  const settingsWorkspace = useBoxMetrics(settingsRef);
   const logPane = useBoxMetrics(logPaneRef);
   const logWindow = useBoxMetrics(logWindowRef);
   const logContent = useBoxMetrics(logContentRef);
@@ -175,14 +187,18 @@ export function App(): React.ReactElement {
     inputPrompt && "action" in inputPrompt ? inputPrompt : null;
   const [showHelp, setShowHelp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsField, setSettingsField] =
+    useState<SettingsField>("auto-save");
   const [autoSave, setAutoSave] = useState<boolean | null>(null);
   const autoSaveMode = useRef<boolean | null>(null);
   const savingSettings = useRef(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [backendBusy, setBackendBusy] = useState(false);
+  const backendActionInFlight = useRef(false);
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [showDatabases, setShowDatabases] = useState(false);
+  const [databaseOffset, setDatabaseOffset] = useState(0);
   const [backendPollingPaused, setBackendPollingPaused] = useState(false);
 
   const instances = status?.instances ?? [];
@@ -191,6 +207,7 @@ export function App(): React.ReactElement {
     instances.findIndex((instance) => instance.id === selectedId),
   );
   const selected = instances[selectedIndex] ?? null;
+  const selectedGitProfile = selected?.config.mode === "git" ? selected : null;
   const run = selected?.run ?? null;
   const active = Boolean(run && isActive(run.state));
   const save = selected ? saves[selected.id] : undefined;
@@ -236,6 +253,19 @@ export function App(): React.ReactElement {
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
     : Math.max(2, rows - 4);
+  const settingsRows = settingsWorkspace.hasMeasured
+    ? settingsWorkspace.height
+    : Math.max(0, rows - 2);
+  const databaseLines =
+    showSettings && !showHelp && showDatabases
+      ? linkedDatabaseLines(connected, status)
+      : [];
+  const databaseRows = Math.min(
+    databaseLines.length,
+    databasePageSize(settingsRows),
+  );
+  const maxDatabaseOffset = databaseLines.length - databaseRows;
+  const databaseStart = Math.min(databaseOffset, maxDatabaseOffset);
   const logRows = Math.max(1, logWindow.clientHeight);
   const events = tail && tail.runId === run?.runId ? tail.events : EMPTY_EVENTS;
   const maxLogOffset = Math.max(0, events.length - logRows);
@@ -429,11 +459,14 @@ export function App(): React.ReactElement {
     if (id !== selectedId) setLogPosition(null);
   };
 
-  const openSettings = () => {
-    if (!showSettings) requestRefresh();
+  const openSettings = (field: SettingsField = "auto-save") => {
+    if (!showSettings) {
+      requestRefresh();
+      setPollError(null);
+    }
     setShowSettings(true);
+    setSettingsField(field);
     setShowHelp(false);
-    setPollError(null);
     setNotice(null);
   };
 
@@ -647,6 +680,8 @@ export function App(): React.ReactElement {
   };
 
   const controlBackend = async (action: BackendAction, instanceId?: string) => {
+    if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
+    backendActionInFlight.current = true;
     setBackendBusy(true);
     setBackendMessage(null);
     setBackendError(null);
@@ -686,7 +721,11 @@ export function App(): React.ReactElement {
     } catch (error) {
       setBackendError(message(error));
     } finally {
+      backendActionInFlight.current = false;
       setBackendBusy(false);
+      setNotice((current) =>
+        current === BACKEND_BUSY_NOTICE ? null : current,
+      );
     }
   };
 
@@ -737,6 +776,40 @@ export function App(): React.ReactElement {
   const updateInputPrompt = (next: InputPrompt | null) => {
     promptInput.current = next;
     setInputPrompt(next);
+  };
+
+  const activateSettingsField = async (field: SettingsField) => {
+    if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
+    setNotice(null);
+    if (field === "auto-save") {
+      await toggleAutoSave();
+      return;
+    }
+
+    if (showSettings) setSettingsField(field);
+    if (field === "clear-cache") {
+      if (!connected) throw new Error(BACKEND_DISCONNECTED);
+      if (!selectedGitProfile) throw new Error(SELECT_GIT_PROFILE);
+      openSettings(field);
+      updateInputPrompt({
+        action: field,
+        instanceId: selectedGitProfile.id,
+        name: selectedGitProfile.name,
+      });
+    } else if (field === "clean-stop") {
+      if (!connected) throw new Error(BACKEND_DISCONNECTED);
+      checkCanClose(field);
+      openSettings(field);
+      updateInputPrompt({ action: field });
+    } else if (field === "databases") {
+      openSettings(field);
+      setShowDatabases((show) => !show);
+      setDatabaseOffset(0);
+    } else {
+      checkNoProfileWrites();
+      openSettings(field);
+      await controlBackend(field);
+    }
   };
 
   const executeConfirmation = async (confirmed: Confirmation) => {
@@ -792,8 +865,8 @@ export function App(): React.ReactElement {
       if (verb === "back" && !args) {
         if (showHelp) setShowHelp(false);
         else if (showSettings) {
-          if (backendBusy)
-            throw new Error("Wait for the backend action to finish.");
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
           requestRefresh();
           setShowSettings(false);
           setBackendPollingPaused(false);
@@ -806,38 +879,19 @@ export function App(): React.ReactElement {
       if (verb === "tab" && args) {
         const target = findInstanceByName(instances, args);
         if (!target) throw new Error(`No profile named “${args}”.`);
-        if (backendBusy)
-          throw new Error("Wait for the backend action to finish.");
+        if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
         showProfile(target.id);
         return;
       }
       if (verb === "backend") {
-        if (backendBusy)
-          throw new Error("Wait for the backend action to finish.");
-        if (!args || args === "databases") {
-          openSettings();
-          if (args) setShowDatabases((show) => !show);
-        } else if (args === "clear-cache") {
-          if (!connected || selected?.config.mode !== "git")
-            throw new Error(
-              "Select a Git profile connected to the backend first.",
-            );
-          openSettings();
-          updateInputPrompt({
-            action: "clear-cache",
-            instanceId: selected.id,
-            name: selected.name,
-          });
-        } else if (args === "clean-stop") {
-          checkCanClose("clean-stop");
-          openSettings();
-          updateInputPrompt({ action: "clean-stop" });
-        } else if (args === "restart" || args === "kill") {
-          checkNoProfileWrites();
-          openSettings();
-          await controlBackend(args);
+        if (!args) {
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
+          openSettings("databases");
         } else {
-          throw new Error("Unknown backend command · :help");
+          const action = BACKEND_ACTIONS.find(({ name }) => name === args);
+          if (!action) throw new Error("Unknown backend command · :help");
+          await activateSettingsField(action.name);
         }
         return;
       }
@@ -1127,8 +1181,36 @@ export function App(): React.ReactElement {
       showTab(cycleIndex(tabIndex, tabs.length, horizontalDirection));
       return;
     }
-    if (showSettings && !showHelp && (space || key.return)) {
-      void toggleAutoSave();
+    if (showSettings && !showHelp) {
+      if (key.upArrow || key.downArrow) {
+        const direction = key.upArrow ? -1 : 1;
+        setSettingsField((current) => {
+          const index = SETTINGS_FIELDS.indexOf(current) + direction;
+          return SETTINGS_FIELDS[
+            Math.max(0, Math.min(index, SETTINGS_FIELDS.length - 1))
+          ]!;
+        });
+      } else if ((key.pageUp || key.pageDown) && databaseRows > 0) {
+        const delta = key.pageUp ? -databaseRows : databaseRows;
+        setDatabaseOffset((offset) =>
+          Math.max(
+            0,
+            Math.min(
+              maxDatabaseOffset,
+              Math.min(offset, maxDatabaseOffset) + delta,
+            ),
+          ),
+        );
+      } else if (
+        !backendActionInFlight.current &&
+        (key.return ||
+          (space &&
+            (settingsField === "auto-save" || settingsField === "databases")))
+      ) {
+        void activateSettingsField(settingsField).catch((error: unknown) =>
+          setNotice(message(error)),
+        );
+      }
       return;
     }
     if (!showingProfiles || !selected) return;
@@ -1236,30 +1318,70 @@ export function App(): React.ReactElement {
           overflow="hidden"
           flexDirection="column"
         >
-          <Box flexDirection="column" marginBottom={1} flexShrink={0}>
-            <Text bold color="cyan">
-              UI
-            </Text>
-            <Text wrap="truncate-end">
-              Auto-save ·{" "}
-              {autoSave === null ? "Loading…" : autoSave ? "On" : "Off"}
-              {autoSave !== null ? (
-                <Text dimColor> · Space or Enter to toggle</Text>
-              ) : null}
-            </Text>
-            {settingsError ? <Text color="red">{settingsError}</Text> : null}
+          <Box
+            ref={settingsRef}
+            flexDirection="column"
+            flexGrow={1}
+            flexBasis={0}
+            minHeight={0}
+            overflow="hidden"
+          >
+            <SettingsView
+              focused={settingsField}
+              autoSave={autoSave}
+              connected={connected}
+              status={status}
+              dependencies={hostInspection?.info.dependencies}
+              busy={backendBusy}
+              gitProfileName={selectedGitProfile?.name}
+              unavailable={{
+                "clean-stop": connected ? undefined : BACKEND_DISCONNECTED,
+                "clear-cache": !connected
+                  ? BACKEND_DISCONNECTED
+                  : selectedGitProfile
+                    ? undefined
+                    : SELECT_GIT_PROFILE,
+              }}
+              showDatabases={showDatabases}
+              databaseLines={databaseLines.slice(
+                databaseStart,
+                databaseStart + databaseRows,
+              )}
+              rows={settingsRows}
+            />
           </Box>
-          <BackendView
-            connected={connected}
-            status={status}
-            dependencies={hostInspection?.info.dependencies}
-            busy={backendBusy}
-            canClearCache={connected && selected?.config.mode === "git"}
-            showDatabases={showDatabases}
-            message={backendMessage}
-            error={backendError}
-            pollError={pollError}
-          />
+          <Box
+            flexDirection="column"
+            flexShrink={0}
+            maxHeight={Math.max(0, rows - 3)}
+            overflow="hidden"
+          >
+            {backendBusy ? (
+              <Text color="yellow" wrap="truncate-end">
+                Updating backend…
+              </Text>
+            ) : null}
+            {backendError ? (
+              <Text color="red" wrap="truncate-end">
+                {backendError}
+              </Text>
+            ) : null}
+            {pollError ? (
+              <Text color="red" wrap="truncate-end">
+                {pollError}
+              </Text>
+            ) : null}
+            {settingsError ? (
+              <Text color="red" wrap="truncate-end">
+                {settingsError}
+              </Text>
+            ) : null}
+            {backendMessage ? (
+              <Text color="green" wrap="truncate-end">
+                {backendMessage}
+              </Text>
+            ) : null}
+          </Box>
         </Box>
       ) : !selected || !draft ? (
         <Box flexGrow={1}>
@@ -1384,13 +1506,17 @@ export function App(): React.ReactElement {
           <Text dimColor wrap="truncate-end">
             {editorBusy
               ? "Opening log in editor…"
-              : showHelp || showSettings
+              : showHelp
                 ? ":back return · :help commands"
-                : save?.state === "dirty"
-                  ? ":w write · :revert discard · :help commands"
-                  : selected
-                    ? ":logs open in editor · :help commands"
-                    : ":new create profile · :help commands"}
+                : showSettings
+                  ? maxDatabaseOffset > 0 && databaseRows > 0
+                    ? "↑/↓ select · Enter activate · PgUp/PgDn databases · :back"
+                    : "↑/↓ select · Enter activate · Space toggle · :back"
+                  : save?.state === "dirty"
+                    ? ":w write · :revert discard · :help commands"
+                    : selected
+                      ? ":logs open in editor · :help commands"
+                      : ":new create profile · :help commands"}
           </Text>
         )}
       </Box>
@@ -1562,6 +1688,10 @@ function CommandHelp(): React.ReactElement {
       <Text dimColor>
         ←/→ radio options or tabs · ↑/↓ fields · Enter edit · Space toggle
       </Text>
+      <Text dimColor>
+        Settings · ↑/↓ select · Enter activate · Space toggle
+      </Text>
+      <Text dimColor>PgUp/PgDn page through linked databases in Settings</Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
       <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>
     </Box>
@@ -1570,81 +1700,6 @@ function CommandHelp(): React.ReactElement {
 
 export function canRestart(state: LifecycleState | undefined): boolean {
   return state === "running";
-}
-
-export function BackendView({
-  connected,
-  status,
-  dependencies,
-  busy = false,
-  canClearCache = false,
-  showDatabases = false,
-  message,
-  error,
-  pollError,
-}: {
-  connected: boolean;
-  status: SupervisorStatus | null;
-  dependencies?: HostInspection["dependencies"];
-  busy?: boolean;
-  canClearCache?: boolean;
-  showDatabases?: boolean;
-  message?: string | null;
-  error?: string | null;
-  pollError?: string | null;
-}): React.ReactElement {
-  return (
-    <Box flexDirection="column">
-      <Text bold color="cyan">
-        Backend controls · {connected ? "Running" : "Not connected"}
-      </Text>
-      {connected && status ? (
-        <Text wrap="truncate-end">
-          {`pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`}
-        </Text>
-      ) : null}
-      {connected && dependencies ? (
-        <Text wrap="truncate-end">
-          Dependencies ·{" "}
-          {Object.entries(dependencies)
-            .map(
-              ([command, available]) => `${command} ${available ? "✓" : "✗"}`,
-            )
-            .join(" · ")}
-        </Text>
-      ) : null}
-      <Text dimColor>
-        :backend databases · :backend restart · :backend kill
-      </Text>
-      <Text dimColor>
-        :backend clean-stop
-        {canClearCache ? " · :backend clear-cache" : ""}
-      </Text>
-      <Text dimColor>
-        Kill preserves runs · Clean stop stops runs and exits
-      </Text>
-      {showDatabases ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text bold>Linked databases</Text>
-          {!connected || !status ? (
-            <Text dimColor>
-              Database details unavailable: backend not connected.
-            </Text>
-          ) : status.instances.length === 0 ? (
-            <Text dimColor>No profiles configured.</Text>
-          ) : (
-            status.instances.map((instance) => (
-              <Text key={instance.id}>{formatDatabaseDetails(instance)}</Text>
-            ))
-          )}
-        </Box>
-      ) : null}
-      {busy ? <Text color="yellow">Updating backend…</Text> : null}
-      {message ? <Text color="green">{message}</Text> : null}
-      {error ? <Text color="red">{error}</Text> : null}
-      {pollError ? <Text color="red">{pollError}</Text> : null}
-    </Box>
-  );
 }
 
 export function ProfileHeader({

@@ -302,7 +302,27 @@ test(
       key(right);
       await waitFor(/Backend controls · Running/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
-      assert.match(frame(), /UI\nAuto-save · On/);
+      assert.match(frame(), /UI\n› Auto-save · On/);
+
+      resize(64, 8);
+      command("b");
+      await waitFor(/› Linked databases · Hidden/);
+      assert.doesNotMatch(frame(), /alpha: main/);
+      key(" ");
+      await waitFor(/alpha: main/);
+      assert.match(frame(), /› Linked databases · Shown/);
+      key("\u001b[6~");
+      await waitFor(/gamma: main/);
+      assert.doesNotMatch(frame(), /alpha: main/);
+      assert.match(frame(), /› Linked databases · Shown/);
+      key("\u001b[5~");
+      await waitFor(/alpha: main/);
+      key("\r");
+      await waitFor(/› Linked databases · Hidden/);
+      key("\u001b[B".repeat(4));
+      await waitFor(/› Clear build cache · omega/);
+      resize(144, 28);
+
       key(right);
       await waitFor(/Tail of run 0/);
       assert.match(tabStrip(), /\[alpha\]/);
@@ -602,6 +622,15 @@ test(
       command("n docker");
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
+      command("b");
+      await waitFor(/› Linked databases · Hidden/);
+      key("\u001b[B".repeat(4));
+      await waitFor(/› Clear build cache · Select a Git profile first/);
+      key("\r");
+      await waitFor(/^Select a Git profile first\.$/m);
+      assert.doesNotMatch(frame(), /\[y\/N\]/);
+      command("back");
+      await waitFor(/server-1 · stopped · localhost:3008/);
       const deletePrompt = /Delete “server-1”[\s\S]*\[y\/N\]/;
       for (const cancel of ["\r", "n", "\u001b"]) {
         command("delete");

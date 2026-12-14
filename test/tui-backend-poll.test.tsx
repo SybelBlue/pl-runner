@@ -64,6 +64,8 @@ test(
     };
     let polls = 0;
     let failStatusPolls = true;
+    let stopRequests = 0;
+    let finishCache: (() => void) | undefined;
     const cacheRequests: unknown[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
@@ -80,10 +82,12 @@ test(
         if (request.type === "backend.status") polls += 1;
         if (request.type === "backend.clearCache") {
           cacheRequests.push(request.payload);
-          socket.end(
-            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
-          );
+          finishCache = () =>
+            socket.end(
+              `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
+            );
         } else if (request.type === "instance.stop") {
+          stopRequests += 1;
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "STOP_TIMEOUT", message: "clean stop timed out" } })}\n`,
           );
@@ -126,7 +130,9 @@ test(
       );
       view.stdin.write(":backend");
       view.stdin.write("\r");
-      await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
+      await waitUntil(() =>
+        /› Linked databases · Hidden/.test(view?.lastFrame() ?? ""),
+      );
       view.stdin.write(":b databases");
       view.stdin.write("\r");
       await waitUntil(() => {
@@ -151,13 +157,17 @@ test(
       assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write(":backend clean-stop");
+      view.stdin.write("\u001b[B".repeat(3));
+      await waitUntil(() => /› Clean stop/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
-      await waitUntil(() =>
-        /Stop all managed instances and the backend\?[\s\S]*\[y\/N\]/.test(
-          view?.lastFrame() ?? "",
-        ),
-      );
+      const cleanStopPrompt =
+        /Stop all managed instances and the backend\?[\s\S]*\[y\/N\]/;
+      await waitUntil(() => cleanStopPrompt.test(view?.lastFrame() ?? ""));
+      view.stdin.write("\r");
+      await waitUntil(() => !cleanStopPrompt.test(view?.lastFrame() ?? ""));
+      assert.equal(stopRequests, 0);
+      view.stdin.write("\r");
+      await waitUntil(() => cleanStopPrompt.test(view?.lastFrame() ?? ""));
       view.stdin.write("y");
       await waitUntil(() =>
         /clean stop timed out/.test(view?.lastFrame() ?? ""),
@@ -170,15 +180,28 @@ test(
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
-      view.stdin.write(":backend clear-cache");
+      view.stdin.write("\u001b[B");
+      await waitUntil(() =>
+        /› Clear build cache · scratch/.test(view?.lastFrame() ?? ""),
+      );
       view.stdin.write("\r");
       await waitUntil(() =>
-        /Clear the shared Turbo build cache[\s\S]*\[y\/N\]/.test(
+        /Clear the shared Turbo build cache for “scratch”\?[\s\S]*\[y\/N\]/.test(
           view?.lastFrame() ?? "",
         ),
       );
       assert.deepEqual(cacheRequests, []);
       view.stdin.write("Y");
+      await waitUntil(() => cacheRequests.length === 1);
+      view.stdin.write("\r");
+      view.stdin.write(":backend clear-cache");
+      view.stdin.write("\r");
+      await waitUntil(() =>
+        /Wait for the backend action to finish/.test(view?.lastFrame() ?? ""),
+      );
+      assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
+      finishCache?.();
+      finishCache = undefined;
       await waitUntil(() =>
         /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
       );
@@ -194,6 +217,7 @@ test(
         /Persistent databases are kept/.test(view?.lastFrame() ?? ""),
       );
     } finally {
+      finishCache?.();
       view?.unmount();
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (server.listening)

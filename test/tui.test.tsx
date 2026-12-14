@@ -4,7 +4,6 @@ import React from "react";
 import { Box, renderToString } from "ink";
 import { render } from "ink-testing-library";
 import {
-  BackendView,
   LogLine,
   ProfileHeader,
   canRestart,
@@ -12,6 +11,10 @@ import {
   titlebarSequence,
   visibleLogEvents,
 } from "../src/cli/tui.tsx";
+import {
+  SettingsView,
+  linkedDatabaseLines,
+} from "../src/cli/tui-settings-view.tsx";
 import { completeCommand } from "../src/cli/tui-commands.tsx";
 import {
   branchSuggestions,
@@ -229,9 +232,11 @@ test("shows all Postgres choices in wide and narrow config panes", () => {
   assert.deepEqual(updateProfileField(isolated, isolation, "main"), draft);
 });
 
-test("shows backend recovery controls in a dedicated view", () => {
+test("shows the focused backend action and Git cache target in Settings", () => {
   const view = render(
-    <BackendView
+    <SettingsView
+      focused="kill"
+      autoSave={true}
       connected={true}
       status={{
         backend: {
@@ -243,19 +248,18 @@ test("shows backend recovery controls in a dedicated view", () => {
         instances: [],
       }}
       dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
-      message="Backend restarted (pid 123)."
+      gitProfileName="feature"
     />,
   );
   const frame = view.lastFrame() ?? "";
   assert.match(frame, /^Backend controls · Running$/m);
   assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
-  assert.match(frame, /:backend kill/);
-  assert.match(frame, /:backend clean-stop/);
-  assert.match(frame, /:backend restart/);
-  assert.match(frame, /:backend databases/);
+  assert.match(frame, /Linked databases · Hidden/);
+  assert.match(frame, /Restart backend · Keeps runs/);
+  assert.match(frame, /› Force-kill backend · Keeps runs/);
+  assert.match(frame, /Clean stop · Stops runs and exits/);
+  assert.match(frame, /Clear build cache · feature/);
   assert.match(frame, /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
-  assert.match(frame, /Kill preserves runs · Clean stop stops runs and exits/);
-  assert.match(frame, /Backend restarted/);
 });
 
 test("backend database details show run snapshots and refresh after reconnection", () => {
@@ -293,71 +297,59 @@ test("backend database details show run snapshots and refresh after reconnection
       { id: "docker", name: "docker", config: dockerConfig, run: null },
     ],
   };
-  const view = render(<BackendView connected status={status} />);
-  assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_run_a/);
-  view.rerender(<BackendView connected status={status} showDatabases />);
+  const frame = (
+    current: SupervisorStatus,
+    expanded = true,
+    connected = true,
+  ) =>
+    renderToString(
+      <SettingsView
+        focused="databases"
+        autoSave={true}
+        connected={connected}
+        status={current}
+        showDatabases={expanded}
+        databaseLines={expanded ? linkedDatabaseLines(connected, current) : []}
+      />,
+    );
+  assert.doesNotMatch(frame(status, false), /prairielearn_run_a/);
   assert.match(
-    view.lastFrame() ?? "",
+    frame(status),
     /scratch: prairielearn_run_a \(ephemeral; running\)/,
   );
-  assert.match(view.lastFrame() ?? "", /docker: not managed/);
-  view.rerender(
-    <BackendView connected={false} status={status} showDatabases />,
-  );
-  assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_run_a/);
-  assert.match(view.lastFrame() ?? "", /backend not connected/);
-  assert.match(view.lastFrame() ?? "", /^Backend controls · Not connected$/m);
-  view.rerender(
-    <BackendView
-      connected
-      status={{
-        ...status,
-        instances: [
-          { ...instance, run: { ...instance.run!, state: "stopped" } },
-        ],
-      }}
-      showDatabases
-    />,
-  );
+  assert.match(frame(status), /docker: not managed/);
+  const disconnected = frame(status, true, false);
+  assert.doesNotMatch(disconnected, /prairielearn_run_a/);
+  assert.match(disconnected, /backend not connected/);
+  assert.match(disconnected, /^Backend controls · Not connected$/m);
   assert.match(
-    view.lastFrame() ?? "",
+    frame({
+      ...status,
+      instances: [{ ...instance, run: { ...instance.run!, state: "stopped" } }],
+    }),
     /ephemeral; cleanup unknown; last run, stopped/,
   );
   for (const cleanupStatus of ["dropped", "drop_failed"] as const) {
-    view.rerender(
-      <BackendView
-        connected
-        status={{
-          ...status,
-          instances: [
-            {
-              ...instance,
-              run: {
-                ...instance.run!,
-                state: "stopped",
-                database: { ...instance.run!.database!, cleanupStatus },
-              },
-            },
-          ],
-        }}
-        showDatabases
-      />,
-    );
     assert.match(
-      view.lastFrame() ?? "",
+      frame({
+        ...status,
+        instances: [
+          {
+            ...instance,
+            run: {
+              ...instance.run!,
+              state: "stopped",
+              database: { ...instance.run!.database!, cleanupStatus },
+            },
+          },
+        ],
+      }),
       cleanupStatus === "dropped"
         ? /ephemeral; dropped;/
         : /ephemeral; drop failed;/,
     );
   }
-  view.rerender(
-    <BackendView
-      connected
-      status={{ ...status, instances: [] }}
-      showDatabases
-    />,
-  );
-  assert.match(view.lastFrame() ?? "", /No profiles configured/);
+  assert.match(frame({ ...status, instances: [] }), /No profiles configured/);
 });
 
 test("removes the user-home prefix from the titlebar", () => {
