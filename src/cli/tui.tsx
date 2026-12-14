@@ -1116,8 +1116,15 @@ export function App(): React.ReactElement {
       else quit();
       return;
     }
-    if ((key.leftArrow || key.rightArrow) && !backendBusy) {
-      showTab(cycleIndex(tabIndex, tabs.length, key.leftArrow ? -1 : 1));
+    const horizontalDirection = key.leftArrow ? -1 : key.rightArrow ? 1 : null;
+    const radioDirection =
+      showingProfiles && field?.kind === "radio" ? horizontalDirection : null;
+    if (
+      horizontalDirection !== null &&
+      radioDirection === null &&
+      !backendBusy
+    ) {
+      showTab(cycleIndex(tabIndex, tabs.length, horizontalDirection));
       return;
     }
     if (showSettings && !showHelp && (space || key.return)) {
@@ -1125,6 +1132,7 @@ export function App(): React.ReactElement {
       return;
     }
     if (!showingProfiles || !selected) return;
+    const cycleDirection = space ? 1 : radioDirection;
     if (key.pageUp || key.pageDown) scrollLogs(key.pageUp ? logRows : -logRows);
     else if (key.end) setLogPosition(null);
     else if (key.home) scrollLogs(events.length);
@@ -1139,14 +1147,19 @@ export function App(): React.ReactElement {
           ),
         ),
       );
-    } else if ((key.return || space) && field && draft && !active) {
+    } else if (
+      (key.return || cycleDirection !== null) &&
+      field &&
+      draft &&
+      !active
+    ) {
       if (
         profileSaves.current[selected.id]?.state === "saving" ||
         profileActions.current.has(selected.id) ||
         (gitUpdatesLocked && field.key === "git_updates")
       )
         return;
-      if (field.key === "mode" && space) {
+      if (field.key === "mode" && cycleDirection !== null) {
         const { mode, port, quiet } = draft.config;
         const baseline = profileConfigForMode(selected, mode);
         if (save && !configsMatch(draft.config, { ...baseline, port, quiet })) {
@@ -1164,7 +1177,7 @@ export function App(): React.ReactElement {
           config: { ...next, port, quiet },
         });
       } else if (
-        space &&
+        cycleDirection !== null &&
         (field.kind === "boolean" || field.kind === "radio")
       ) {
         const choices = fieldChoices(field)!;
@@ -1174,7 +1187,9 @@ export function App(): React.ReactElement {
           updateProfileField(
             draft,
             field,
-            choices[cycleIndex(choices.indexOf(value), choices.length, 1)]!,
+            choices[
+              cycleIndex(choices.indexOf(value), choices.length, cycleDirection)
+            ]!,
           ),
         );
       } else if (field.key !== "mode" && key.return) {
@@ -1545,7 +1560,7 @@ function CommandHelp(): React.ReactElement {
         Brackets mark shortcuts · ↑/↓ select · Enter run · Tab complete
       </Text>
       <Text dimColor>
-        ←/→ tabs · ↑/↓ fields · Enter edit · Space toggle · Esc cancel
+        ←/→ radio options or tabs · ↑/↓ fields · Enter edit · Space toggle
       </Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
       <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>

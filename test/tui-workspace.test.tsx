@@ -235,6 +235,8 @@ test(
       });
       view = render(<Dashboard />);
       const key = (input: string) => view!.stdin.write(input);
+      const left = "\u001b[D";
+      const right = "\u001b[C";
       const command = (input: string) => {
         key(`:${input}`);
         key("\r");
@@ -295,18 +297,18 @@ test(
       key("\r");
       await waitFor(/long tab name · stopped/);
       assert.match(tabStrip(), /‹/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/omega · stopped/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/Backend controls · Running/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
       assert.match(frame(), /UI\nAuto-save · On/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/Tail of run 0/);
       assert.match(tabStrip(), /\[alpha\]/);
-      key("\u001b[D");
+      key(left);
       await waitFor(/Backend controls · Running/);
-      key("\u001b[D");
+      key(left);
       await waitFor(/omega · stopped/);
 
       resize(64, 15);
@@ -344,7 +346,7 @@ test(
       await waitFor(/Saving…/);
       assert.match(tabStrip(), /\[alpha…\]/);
       assert.match(frame(), /› Profile name: alpha-edited/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
         frame(),
@@ -360,21 +362,21 @@ test(
       finishSave();
       finishSave = undefined;
       await waitFor(/alpha-edited/);
-      key("\u001b[D");
+      key(left);
       await waitFor(/alpha-edited · stopped/);
       assert.equal(status.instances[0]?.config.quiet, true);
 
       key("\u001b[B");
       await waitFor(/› Mode: ● Git  ○ Docker/);
-      assert.match(frame(), /Space toggle/);
       const beforeFastSave = view.frames.length;
-      key(" ");
+      key(right);
       await waitFor(
         () =>
           saveCount === 2 &&
           /› Mode: ○ Git  ● Docker/.test(frame()) &&
           !/Saving…/.test(frame()),
       );
+      assert.match(frame(), /←\/→ or Space toggle/);
       for (const rendered of view.frames.slice(beforeFastSave)) {
         assert.doesNotMatch(rendered, /Saving…/);
         assert.doesNotMatch(rendered.split("\n")[0] ?? "", /\[alpha\S*…\]/);
@@ -449,26 +451,35 @@ test(
       resize(104, 16);
       key("\u001b[A".repeat(2));
       await waitFor(/› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/);
-      assert.match(frame(), /Space cycle/);
+      assert.match(frame(), /←\/→ or Space cycle/);
+      const beforeDatabase = saveCount;
       const databaseModes = [
         {
-          label: /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/,
-          value: "persistent",
-        },
-        {
+          arrow: left,
           label: /› Postgres DB: ○ Shared  ○ Isolated  ● Ephemeral/,
           value: "ephemeral",
         },
         {
+          arrow: left,
+          label: /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/,
+          value: "persistent",
+        },
+        {
+          arrow: right,
+          label: /› Postgres DB: ○ Shared  ○ Isolated  ● Ephemeral/,
+          value: "ephemeral",
+        },
+        {
+          arrow: right,
           label: /› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/,
           value: "off",
         },
       ];
-      for (const [index, { label, value }] of databaseModes.entries()) {
-        key(" ");
+      for (const [index, { arrow, label, value }] of databaseModes.entries()) {
+        key(arrow);
         await waitFor(
           () =>
-            saveCount === beforeBranch + 3 + index &&
+            saveCount === beforeDatabase + index + 1 &&
             label.test(frame()) &&
             !/Saving…/.test(frame()),
         );
@@ -495,7 +506,7 @@ test(
       );
       key("\u001b[A");
       await waitFor(/› Git updates: ○ Watch  ○ Pull once  ● Local only/);
-      key(" ");
+      key(right);
       await waitFor(
         () =>
           saveCount === beforeFlags + 2 &&
@@ -516,6 +527,9 @@ test(
       assert.equal(savedConfig().no_watch_upstream, true);
       key("\r");
       await waitFor(/↑\/↓ choose · Enter save/);
+      key(left);
+      await waitFor(/› Git updates: ● Watch  ○ Pull once  ○ Local only/);
+      assert.equal(saveCount, beforeFlags + 3);
       internetAvailable = false;
       await waitFor(/Offline · Git skips network updates/, 7_000);
       assert.match(
@@ -524,9 +538,12 @@ test(
       );
       assert.doesNotMatch(frame(), /↑\/↓ choose · Enter save/);
 
+      key(right);
       key(" ");
       key("\r");
-      key("\u001b[A".repeat(6));
+      key("\u001b[A");
+      await waitFor(/› Checkout: main · worktree/);
+      key("\u001b[A".repeat(5));
       await waitFor(/› Profile name: alpha-edited/);
       assert.match(frame(), /Offline · Git skips network updates/);
       assert.doesNotMatch(frame(), /Dependencies/);
@@ -678,7 +695,7 @@ test(
       await waitFor(/› Profile name: gamma-manual/);
       key("\u001b[B");
       await waitFor(/› Mode: ● Git  ○ Docker/);
-      key(" ");
+      key(right);
       await waitFor(/› Mode: ○ Git  ● Docker/);
       assert.match(frame(), /Profile name: gamma-manual/);
       key("\u001b[B".repeat(5));
@@ -687,7 +704,7 @@ test(
       await waitFor(/› Skip image pulls: ✓/);
       key("\u001b[A".repeat(5));
       await waitFor(/› Mode: ○ Git  ● Docker/);
-      key(" ");
+      key(left);
       await waitFor(/before switching modes with unsaved mode-specific edits/);
       assert.match(frame(), /› Mode: ○ Git  ● Docker/);
       command("revert");

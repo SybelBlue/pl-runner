@@ -279,9 +279,11 @@ export function ConfigView({
   const action =
     gitUpdatesLocked && field?.key === "git_updates"
       ? null
-      : field?.kind === "radio" && field.choices.length > 2
-        ? "Space cycle"
-        : field?.kind === "radio" || field?.kind === "boolean"
+      : field?.kind === "radio"
+        ? field.choices.length > 2
+          ? "←/→ or Space cycle"
+          : "←/→ or Space toggle"
+        : field?.kind === "boolean"
           ? "Space toggle"
           : "Enter edit";
   return (
