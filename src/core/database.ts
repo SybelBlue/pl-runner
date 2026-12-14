@@ -15,6 +15,7 @@ export type IsolatedDatabaseTarget = {
 
 type LinkedDatabaseEntry = {
   label: string;
+  detail: string;
   target?: DatabaseTarget;
   dropTarget?: IsolatedDatabaseTarget;
 };
@@ -57,7 +58,7 @@ export function migrateDatabaseIsolation(value: unknown): DatabaseIsolation {
 
 export function formatDatabaseDetails(instance: InstanceStatus): string {
   return linkedDatabaseEntries(instance)
-    .map(({ label }) => label)
+    .map(({ label, detail }) => `${label} (${detail})`)
     .join("\n");
 }
 
@@ -72,7 +73,8 @@ export function linkedDatabaseEntries(
           ? { instanceId: instance.id, runId, name: database.name }
           : undefined;
       return {
-        label: `${instance.name}: ${database.name} (ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId})`,
+        label: `${instance.name}: ${database.name}`,
+        detail: `ephemeral; ${database.cleanupStatus === "drop_failed" ? "drop failed" : "cleanup unknown"}; previous run ${runId}`,
         target,
         dropTarget: target,
       };
@@ -86,10 +88,11 @@ function currentDatabaseEntry(instance: InstanceStatus): LinkedDatabaseEntry {
   const state = run?.state ?? "stopped";
   const context = run && !isActive(state) ? `last run, ${state}` : state;
   if (config.mode !== "git")
-    return { label: `${instance.name}: not managed (${context})` };
+    return { label: `${instance.name}: not managed`, detail: context };
   if (config.isolated_database === "off")
     return {
-      label: `${instance.name}: main (shared; ${context})`,
+      label: `${instance.name}: main`,
+      detail: `shared; ${context}`,
       target: {
         instanceId: instance.id,
         runId: run?.runId ?? null,
@@ -97,7 +100,7 @@ function currentDatabaseEntry(instance: InstanceStatus): LinkedDatabaseEntry {
       },
     };
   if (!run?.database)
-    return { label: `${instance.name}: unavailable (${context})` };
+    return { label: `${instance.name}: unavailable`, detail: context };
   const lifetime = run.database.ephemeral ? "ephemeral" : "persistent";
   const cleanup =
     run.database.cleanupStatus === "dropped"
@@ -112,7 +115,8 @@ function currentDatabaseEntry(instance: InstanceStatus): LinkedDatabaseEntry {
       ? { instanceId: instance.id, runId: run.runId, name: run.database.name }
       : undefined;
   return {
-    label: `${instance.name}: ${run.database.name} (${lifetime}${cleanup}; ${context})`,
+    label: `${instance.name}: ${run.database.name}`,
+    detail: `${lifetime}${cleanup}; ${context}`,
     target:
       run.state !== "preparing" && run.state !== "stopping"
         ? dropTarget

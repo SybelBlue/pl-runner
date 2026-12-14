@@ -324,7 +324,7 @@ test(
       key(right);
       await waitFor(/omega · stopped/);
       key(right);
-      await waitFor(/Backend controls · Running/);
+      await waitFor(/Running · pid \d+/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
       assert.match(
         frame(),
@@ -349,13 +349,15 @@ test(
       key("\u001b[A");
       await waitFor(/› Auto-save · On/);
       key("\u001b[B");
-      await waitFor(/› alpha: main/);
+      await waitFor(/› alpha: main \(shared;/);
       key("\r");
       await waitFor(/The PrairieLearn config for this run is unavailable/);
       key("\u001b[B".repeat(names.length));
-      await waitFor(/Linked build caches\n› shared: alpha, beta\n  gamma/);
+      await waitFor(
+        /Linked build caches\n› shared: alpha, beta \(clear cache\)\n  gamma\n/,
+      );
       key("\u001b[6~");
-      await waitFor(/^› omega$/m);
+      await waitFor(/^› omega \(clear cache\)$/m);
       key("\r");
       await waitFor(
         /Clear the Turbo build cache at “\/other\/\.turbo\/cache”\?/,
@@ -368,7 +370,7 @@ test(
       await waitFor(/Tail of run 0/);
       assert.match(tabStrip(), /\[alpha\]/);
       key(left);
-      await waitFor(/Backend controls · Running/);
+      await waitFor(/Running · pid \d+/);
       key(left);
       await waitFor(/omega · stopped/);
 
@@ -667,7 +669,7 @@ test(
       await waitFor(/^Linked databases$/m);
       await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
       key("\u001b[B".repeat(names.length + 1));
-      await waitFor(/^› shared: alpha, beta$/m);
+      await waitFor(/^› shared: alpha, beta \(clear cache\)$/m);
       key("\r");
       await waitFor(
         /Clear the Turbo build cache at “\/main\/\.turbo\/cache”\?/,

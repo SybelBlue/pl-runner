@@ -173,11 +173,14 @@ test(
           polls >= 2 &&
           /prairielearn_scratch_test/.test(frame) &&
           /^Linked build caches\n  scratch$/m.test(frame) &&
-          /Backend controls · Running/.test(frame) &&
+          /Running · pid \d+/.test(frame) &&
           !/transient status failure/.test(frame)
         );
       });
-      assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Backend controls\n  \[ Running · pid 100 · vtest · protocol \d+ \]$/m,
+      );
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
       view.stdin.write("\u001b[B".repeat(7));
@@ -199,12 +202,14 @@ test(
       await waitUntil(
         () =>
           polls >= pollsAfterFailure + 2 &&
-          /Backend controls · Running/.test(view?.lastFrame() ?? ""),
+          /Running · pid \d+/.test(view?.lastFrame() ?? ""),
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
       status.instances[0]!.run!.state = "stopped";
       view.stdin.write("\u001b[A".repeat(3));
-      await waitUntil(() => /^› scratch$/m.test(view?.lastFrame() ?? ""));
+      await waitUntil(() =>
+        /^› scratch \(clear cache\)$/m.test(view?.lastFrame() ?? ""),
+      );
       view.stdin.write("\r");
       await waitUntil(() =>
         /Clear the Turbo build cache at “\/pl\/\.turbo\/cache”\?[\s\S]*\[y\/N\]/.test(

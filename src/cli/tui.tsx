@@ -818,7 +818,7 @@ export function App(): React.ReactElement {
         action.action === "drop-databases" &&
           error instanceof RemoteError &&
           error.code === "NOT_FOUND"
-          ? "Restart backend to enable dropping linked databases."
+          ? "Select Restart to enable dropping linked databases."
           : message(error),
       );
     } finally {

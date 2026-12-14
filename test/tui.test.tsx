@@ -270,15 +270,12 @@ test("lists linked build caches by profile or path above backend controls", () =
   const frame = view.lastFrame() ?? "";
   assert.match(
     frame,
-    /^UI\n  Auto-save · On\nLinked databases\n  feature: main[^\n]*\nLinked build caches\n  shared: feature, dev\n  \/other\/\.turbo\/cache\nBackend controls · Running$/m,
+    /^UI\n  Auto-save · On\nLinked databases\n  feature: main\nLinked build caches\n  shared: feature, dev\n  \/other\/\.turbo\/cache\nBackend controls\n  \[ Running · pid 123 · v0\.3\.0 · protocol 3 \]$/m,
   );
-  assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
-  assert.match(frame, /Restart backend · Keeps runs/);
-  assert.match(frame, /› Force-kill backend · Keeps runs/);
-  assert.match(frame, /Clean stop · Stops runs and exits/);
+  assert.match(frame, /^  Restart\n› Force-kill · Keeps runs\n  Clean stop$/m);
   assert.match(frame, /Dependencies: git ✓ · docker ✗ · pnpm ✓ · uv ✓/);
   assert.deepEqual(linkedBuildCacheRows(true, status, {}), [
-    { label: "Restart backend to load build cache details." },
+    { label: "Select Restart to load build cache details." },
   ]);
 });
 
@@ -317,47 +314,70 @@ test("backend database details show run snapshots and refresh after reconnection
       { id: "docker", name: "docker", config: dockerConfig, run: null },
     ],
   };
-  const frame = (current: SupervisorStatus, connected = true) =>
-    renderToString(
+  const frame = (
+    current: SupervisorStatus,
+    connected = true,
+    focusDatabase = false,
+  ) => {
+    const databaseRows = linkedDatabaseRows(connected, current);
+    const position = focusDatabase
+      ? databaseRows[0]?.target?.position
+      : undefined;
+    return renderToString(
       <SettingsView
-        position="auto-save"
+        position={position ?? "auto-save"}
         autoSave={true}
         connected={connected}
         status={current}
-        databaseRows={linkedDatabaseRows(connected, current)}
+        databaseRows={databaseRows}
         cacheRows={[{ label: "Build cache details unavailable." }]}
       />,
     );
+  };
   assert.match(
     frame(status),
-    /^Linked databases\n  scratch: prairielearn_run_a \(ephemeral; running\)\n  docker: not managed[^\n]*\nLinked build caches$/m,
+    /^Linked databases\n  scratch: prairielearn_run_a\n  docker: not managed \(stopped\)\nLinked build caches$/m,
+  );
+  assert.match(
+    frame(status, true, true),
+    /^› scratch: prairielearn_run_a \(ephemeral; running\)$/m,
   );
   const disconnected = frame(status, false);
   assert.doesNotMatch(disconnected, /prairielearn_run_a/);
   assert.match(disconnected, /backend not connected/);
   assert.match(disconnected, /^Backend controls · Not connected$/m);
   assert.match(
-    frame({
-      ...status,
-      instances: [{ ...instance, run: { ...instance.run!, state: "stopped" } }],
-    }),
+    frame(
+      {
+        ...status,
+        instances: [
+          { ...instance, run: { ...instance.run!, state: "stopped" } },
+        ],
+      },
+      true,
+      true,
+    ),
     /ephemeral; cleanup unknown; last run, stopped/,
   );
   for (const cleanupStatus of ["dropped", "drop_failed"] as const) {
     assert.match(
-      frame({
-        ...status,
-        instances: [
-          {
-            ...instance,
-            run: {
-              ...instance.run!,
-              state: "stopped",
-              database: { ...instance.run!.database!, cleanupStatus },
+      frame(
+        {
+          ...status,
+          instances: [
+            {
+              ...instance,
+              run: {
+                ...instance.run!,
+                state: "stopped",
+                database: { ...instance.run!.database!, cleanupStatus },
+              },
             },
-          },
-        ],
-      }),
+          ],
+        },
+        true,
+        true,
+      ),
       cleanupStatus === "dropped"
         ? /ephemeral; dropped;/
         : /ephemeral; drop failed;/,

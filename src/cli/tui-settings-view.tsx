@@ -30,6 +30,7 @@ export type SettingsPosition =
   | DatabasePosition;
 type DatabaseRow = {
   label: string;
+  detail?: string;
   target?: DatabaseTarget & { position: DatabasePosition };
   dropTarget?: IsolatedDatabaseTarget;
 };
@@ -44,8 +45,8 @@ type UnavailableBackendActions = Partial<
 >;
 
 const BACKEND_LABELS: Record<BackendControlField, string> = {
-  restart: "Restart backend",
-  kill: "Force-kill backend",
+  restart: "Restart",
+  kill: "Force-kill",
   "clean-stop": "Clean stop",
 };
 
@@ -59,8 +60,9 @@ export function linkedDatabaseRows(
     return [{ label: "No profiles configured." }];
   return status.instances.flatMap((instance) =>
     linkedDatabaseEntries(instance).map(
-      ({ label, target, dropTarget }): DatabaseRow => ({
+      ({ label, detail, target, dropTarget }): DatabaseRow => ({
         label,
+        detail,
         dropTarget,
         target: target
           ? {
@@ -86,7 +88,7 @@ export function linkedBuildCacheRows(
     return [{ label: "No Git profiles configured." }];
   if (!inspection) return [{ label: "Build cache details unavailable." }];
   if (!inspection.buildCaches)
-    return [{ label: "Restart backend to load build cache details." }];
+    return [{ label: "Select Restart to load build cache details." }];
   if (inspection.buildCaches.length === 0)
     return [{ label: "No linked build caches." }];
   return inspection.buildCaches.map(({ path, profiles }) => {
@@ -176,10 +178,10 @@ export function SettingsView({
         {label}
       </Text>
       {value ? ` · ${value}` : null}
-      {hint ? <Text dimColor> · {hint}</Text> : null}
+      {hint && position === field ? <Text dimColor>{hint}</Text> : null}
     </Text>
   );
-  const hints: Partial<Record<BackendControlField, string>> = {
+  const hints: Record<BackendControlField, string> = {
     restart: "Keeps runs",
     kill: "Keeps runs",
     "clean-stop": "Stops runs and exits",
@@ -211,14 +213,20 @@ export function SettingsView({
         </Text>
       ),
     },
-    ...databaseRows.map(({ label, target }, index) => ({
+    ...databaseRows.map(({ label, detail, target }, index) => ({
       position: target?.position,
       content: target ? (
-        renderField(target.position, label)
+        renderField(
+          target.position,
+          label,
+          undefined,
+          detail ? ` (${detail})` : undefined,
+        )
       ) : (
         <Text key={`database-${index}`} color="grey" wrap="truncate-end">
           {"  "}
           {label}
+          {detail ? ` (${detail})` : ""}
         </Text>
       ),
     })),
@@ -244,7 +252,7 @@ export function SettingsView({
     ...cacheRows.map(({ label, target }, index) => ({
       position: target?.position,
       content: target ? (
-        renderField(target.position, label)
+        renderField(target.position, label, undefined, " (clear cache)")
       ) : (
         <Text key={`cache-${index}`} wrap="truncate-end">
           {"  "}
@@ -255,7 +263,7 @@ export function SettingsView({
     {
       content: (
         <Text key="backend" bold color="cyan" wrap="truncate-end">
-          Backend controls · {connected ? "Running" : "Not connected"}
+          Backend controls{connected ? "" : " · Not connected"}
         </Text>
       ),
     },
@@ -263,8 +271,16 @@ export function SettingsView({
   if (connected && status) {
     menu.push({
       content: (
-        <Text key="pid" wrap="truncate-end">
-          {`pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`}
+        <Text key="pid" italic wrap="truncate-end">
+          {"  [ "}
+          <Text bold color="cyan">
+            Running
+          </Text>
+          {` · pid ${status.backend.pid} · `}
+          <Text color="grey">
+            {`v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`}
+          </Text>
+          {" ]"}
         </Text>
       ),
     });
@@ -276,7 +292,7 @@ export function SettingsView({
         name,
         BACKEND_LABELS[name],
         undefined,
-        unavailable[name] ?? hints[name],
+        ` · ${unavailable[name] ?? hints[name]}`,
         Boolean(unavailable[name]),
       ),
     });
