@@ -130,16 +130,13 @@ test(
       );
       view.stdin.write(":backend");
       view.stdin.write("\r");
-      await waitUntil(() =>
-        /› Linked databases · Hidden/.test(view?.lastFrame() ?? ""),
-      );
-      view.stdin.write(":b databases");
-      view.stdin.write("\r");
       await waitUntil(() => {
         const frame = view?.lastFrame() ?? "";
         return (
           /transient status failure/.test(frame) &&
-          /backend not connected/.test(frame)
+          /^Linked databases\n  Database details unavailable · backend not connected$/m.test(
+            frame,
+          )
         );
       });
       assert.match(view.lastFrame() ?? "", /backend not connected/);

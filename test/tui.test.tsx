@@ -235,7 +235,7 @@ test("shows all Postgres choices in wide and narrow config panes", () => {
 test("shows the focused backend action and Git cache target in Settings", () => {
   const view = render(
     <SettingsView
-      focused="kill"
+      position="kill"
       autoSave={true}
       connected={true}
       status={{
@@ -249,12 +249,15 @@ test("shows the focused backend action and Git cache target in Settings", () => 
       }}
       dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
       gitProfileName="feature"
+      databaseLines={["No profiles configured."]}
     />,
   );
   const frame = view.lastFrame() ?? "";
-  assert.match(frame, /^Backend controls · Running$/m);
+  assert.match(
+    frame,
+    /^UI\n  Auto-save · On\nLinked databases\n  No profiles configured\.\nBackend controls · Running$/m,
+  );
   assert.match(frame, /pid 123 · v0\.3\.0 · protocol 3/);
-  assert.match(frame, /Linked databases · Hidden/);
   assert.match(frame, /Restart backend · Keeps runs/);
   assert.match(frame, /› Force-kill backend · Keeps runs/);
   assert.match(frame, /Clean stop · Stops runs and exits/);
@@ -297,28 +300,21 @@ test("backend database details show run snapshots and refresh after reconnection
       { id: "docker", name: "docker", config: dockerConfig, run: null },
     ],
   };
-  const frame = (
-    current: SupervisorStatus,
-    expanded = true,
-    connected = true,
-  ) =>
+  const frame = (current: SupervisorStatus, connected = true) =>
     renderToString(
       <SettingsView
-        focused="databases"
+        position="auto-save"
         autoSave={true}
         connected={connected}
         status={current}
-        showDatabases={expanded}
-        databaseLines={expanded ? linkedDatabaseLines(connected, current) : []}
+        databaseLines={linkedDatabaseLines(connected, current)}
       />,
     );
-  assert.doesNotMatch(frame(status, false), /prairielearn_run_a/);
   assert.match(
     frame(status),
-    /scratch: prairielearn_run_a \(ephemeral; running\)/,
+    /^Linked databases\n  scratch: prairielearn_run_a \(ephemeral; running\)\n  docker: not managed[^\n]*\nBackend controls · Running$/m,
   );
-  assert.match(frame(status), /docker: not managed/);
-  const disconnected = frame(status, true, false);
+  const disconnected = frame(status, false);
   assert.doesNotMatch(disconnected, /prairielearn_run_a/);
   assert.match(disconnected, /backend not connected/);
   assert.match(disconnected, /^Backend controls · Not connected$/m);

@@ -27,7 +27,6 @@ import {
 import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
 import { openRunLog } from "./log-editor.js";
 import {
-  BACKEND_ACTIONS,
   CommandCompletions,
   commandLabel,
   completeCommand,
@@ -53,11 +52,13 @@ import {
 } from "./tui-config.js";
 import { loadAutoSave, saveAutoSave } from "./tui-settings.js";
 import {
+  BACKEND_CONTROL_FIELDS,
   SETTINGS_FIELDS,
   SettingsView,
   databasePageSize,
   linkedDatabaseLines,
   type SettingsField,
+  type SettingsPosition,
 } from "./tui-settings-view.js";
 import {
   completeDirectoryPath,
@@ -187,8 +188,8 @@ export function App(): React.ReactElement {
     inputPrompt && "action" in inputPrompt ? inputPrompt : null;
   const [showHelp, setShowHelp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsField, setSettingsField] =
-    useState<SettingsField>("auto-save");
+  const [settingsPosition, setSettingsPosition] =
+    useState<SettingsPosition>("auto-save");
   const [autoSave, setAutoSave] = useState<boolean | null>(null);
   const autoSaveMode = useRef<boolean | null>(null);
   const savingSettings = useRef(false);
@@ -197,7 +198,6 @@ export function App(): React.ReactElement {
   const backendActionInFlight = useRef(false);
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
-  const [showDatabases, setShowDatabases] = useState(false);
   const [databaseOffset, setDatabaseOffset] = useState(0);
   const [backendPollingPaused, setBackendPollingPaused] = useState(false);
 
@@ -257,9 +257,7 @@ export function App(): React.ReactElement {
     ? settingsWorkspace.height
     : Math.max(0, rows - 2);
   const databaseLines =
-    showSettings && !showHelp && showDatabases
-      ? linkedDatabaseLines(connected, status)
-      : [];
+    showSettings && !showHelp ? linkedDatabaseLines(connected, status) : [];
   const databaseRows = Math.min(
     databaseLines.length,
     databasePageSize(settingsRows),
@@ -459,13 +457,13 @@ export function App(): React.ReactElement {
     if (id !== selectedId) setLogPosition(null);
   };
 
-  const openSettings = (field: SettingsField = "auto-save") => {
+  const openSettings = (position: SettingsPosition = "auto-save") => {
     if (!showSettings) {
       requestRefresh();
       setPollError(null);
     }
     setShowSettings(true);
-    setSettingsField(field);
+    setSettingsPosition(position);
     setShowHelp(false);
     setNotice(null);
   };
@@ -786,7 +784,7 @@ export function App(): React.ReactElement {
       return;
     }
 
-    if (showSettings) setSettingsField(field);
+    if (showSettings) setSettingsPosition(field);
     if (field === "clear-cache") {
       if (!connected) throw new Error(BACKEND_DISCONNECTED);
       if (!selectedGitProfile) throw new Error(SELECT_GIT_PROFILE);
@@ -801,10 +799,6 @@ export function App(): React.ReactElement {
       checkCanClose(field);
       openSettings(field);
       updateInputPrompt({ action: field });
-    } else if (field === "databases") {
-      openSettings(field);
-      setShowDatabases((show) => !show);
-      setDatabaseOffset(0);
     } else {
       checkNoProfileWrites();
       openSettings(field);
@@ -884,14 +878,15 @@ export function App(): React.ReactElement {
         return;
       }
       if (verb === "backend") {
-        if (!args) {
+        if (!args || args === "databases") {
           if (backendActionInFlight.current)
             throw new Error(BACKEND_BUSY_NOTICE);
+          if (args) setDatabaseOffset(0);
           openSettings("databases");
         } else {
-          const action = BACKEND_ACTIONS.find(({ name }) => name === args);
+          const action = BACKEND_CONTROL_FIELDS.find((name) => name === args);
           if (!action) throw new Error("Unknown backend command · :help");
-          await activateSettingsField(action.name);
+          await activateSettingsField(action);
         }
         return;
       }
@@ -1184,14 +1179,21 @@ export function App(): React.ReactElement {
     if (showSettings && !showHelp) {
       if (key.upArrow || key.downArrow) {
         const direction = key.upArrow ? -1 : 1;
-        setSettingsField((current) => {
+        setSettingsPosition((current) => {
+          if (current === "databases")
+            return key.upArrow ? "auto-save" : "restart";
           const index = SETTINGS_FIELDS.indexOf(current) + direction;
           return SETTINGS_FIELDS[
             Math.max(0, Math.min(index, SETTINGS_FIELDS.length - 1))
           ]!;
         });
-      } else if ((key.pageUp || key.pageDown) && databaseRows > 0) {
+      } else if (
+        (key.pageUp || key.pageDown) &&
+        databaseRows > 0 &&
+        maxDatabaseOffset > 0
+      ) {
         const delta = key.pageUp ? -databaseRows : databaseRows;
+        setSettingsPosition("databases");
         setDatabaseOffset((offset) =>
           Math.max(
             0,
@@ -1203,11 +1205,10 @@ export function App(): React.ReactElement {
         );
       } else if (
         !backendActionInFlight.current &&
-        (key.return ||
-          (space &&
-            (settingsField === "auto-save" || settingsField === "databases")))
+        settingsPosition !== "databases" &&
+        (key.return || (space && settingsPosition === "auto-save"))
       ) {
-        void activateSettingsField(settingsField).catch((error: unknown) =>
+        void activateSettingsField(settingsPosition).catch((error: unknown) =>
           setNotice(message(error)),
         );
       }
@@ -1327,7 +1328,7 @@ export function App(): React.ReactElement {
             overflow="hidden"
           >
             <SettingsView
-              focused={settingsField}
+              position={settingsPosition}
               autoSave={autoSave}
               connected={connected}
               status={status}
@@ -1342,7 +1343,6 @@ export function App(): React.ReactElement {
                     ? undefined
                     : SELECT_GIT_PROFILE,
               }}
-              showDatabases={showDatabases}
               databaseLines={databaseLines.slice(
                 databaseStart,
                 databaseStart + databaseRows,

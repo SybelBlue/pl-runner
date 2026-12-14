@@ -56,7 +56,7 @@ const COMMANDS: CommandHint[] = [
 ];
 
 export const BACKEND_ACTIONS = [
-  { name: "databases", hint: "Toggle linked database details" },
+  { name: "databases", hint: "Jump to linked databases" },
   { name: "restart", hint: "Restart the backend and preserve instances" },
   { name: "kill", hint: "Force-kill only the backend" },
   { name: "clean-stop", hint: "Stop all instances and the backend, then quit" },

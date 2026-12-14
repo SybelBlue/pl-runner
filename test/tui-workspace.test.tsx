@@ -270,9 +270,9 @@ test(
       key(":");
       await waitFor(/:\[l\]ogs · Open retained logs in your editor/);
       key("back[<65;80;20Mend ");
-      await waitFor(/databases · Toggle linked database details/);
+      await waitFor(/databases · Jump to linked databases/);
       key("\u001b[B");
-      await waitFor(/› databases · Toggle linked database details/);
+      await waitFor(/› databases · Jump to linked databases/);
       key("\u001b[B");
       await waitFor(/› restart · Restart the backend and preserve instances/);
       key("\t");
@@ -302,24 +302,30 @@ test(
       key(right);
       await waitFor(/Backend controls · Running/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
-      assert.match(frame(), /UI\n› Auto-save · On/);
+      assert.match(
+        frame(),
+        /UI\n› Auto-save · On\nLinked databases\n  alpha: main/,
+      );
 
-      resize(64, 8);
-      command("b");
-      await waitFor(/› Linked databases · Hidden/);
-      assert.doesNotMatch(frame(), /alpha: main/);
-      key(" ");
-      await waitFor(/alpha: main/);
-      assert.match(frame(), /› Linked databases · Shown/);
+      resize(64, 6);
+      await waitFor(
+        () =>
+          /› Auto-save · On\nLinked databases\n  alpha: main[^\n]*\n  beta: main/.test(
+            frame(),
+          ) && /PgUp\/PgDn databases/.test(frame()),
+      );
       key("\u001b[6~");
-      await waitFor(/gamma: main/);
+      await waitFor(/Linked databases\n  gamma: main[^\n]*\n  delta: main/);
       assert.doesNotMatch(frame(), /alpha: main/);
-      assert.match(frame(), /› Linked databases · Shown/);
-      key("\u001b[5~");
+      command("b databases");
       await waitFor(/alpha: main/);
+      key(" ");
       key("\r");
-      await waitFor(/› Linked databases · Hidden/);
-      key("\u001b[B".repeat(4));
+      key("\u001b[A");
+      await waitFor(/› Auto-save · On/);
+      key("\u001b[B");
+      await waitFor(/› Restart backend/);
+      key("\u001b[B".repeat(3));
       await waitFor(/› Clear build cache · omega/);
       resize(144, 28);
 
@@ -623,7 +629,7 @@ test(
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
       command("b");
-      await waitFor(/› Linked databases · Hidden/);
+      await waitFor(/^Linked databases$/m);
       key("\u001b[B".repeat(4));
       await waitFor(/› Clear build cache · Select a Git profile first/);
       key("\r");

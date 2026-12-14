@@ -6,18 +6,21 @@ import type { SupervisorStatus } from "../core/types.js";
 import { BACKEND_ACTIONS } from "./tui-commands.js";
 import { windowStart } from "./tui-config.js";
 
-type BackendSetting = (typeof BACKEND_ACTIONS)[number]["name"];
+export const BACKEND_CONTROL_FIELDS = BACKEND_ACTIONS.map(
+  ({ name }) => name,
+).filter((name) => name !== "databases");
+type BackendControlField = (typeof BACKEND_CONTROL_FIELDS)[number];
 export const SETTINGS_FIELDS = [
   "auto-save",
-  ...BACKEND_ACTIONS.map(({ name }) => name),
+  ...BACKEND_CONTROL_FIELDS,
 ] as const;
 export type SettingsField = (typeof SETTINGS_FIELDS)[number];
+export type SettingsPosition = SettingsField | "databases";
 type UnavailableBackendActions = Partial<
-  Record<BackendSetting, string | undefined>
+  Record<BackendControlField, string | undefined>
 >;
 
-const BACKEND_LABELS: Record<BackendSetting, string> = {
-  databases: "Linked databases",
+const BACKEND_LABELS: Record<BackendControlField, string> = {
   restart: "Restart backend",
   kill: "Force-kill backend",
   "clean-stop": "Clean stop",
@@ -37,13 +40,14 @@ export function linkedDatabaseLines(
 }
 
 export function databasePageSize(rows: number): number {
-  // Two section headings and up to two backend diagnostics sit above the fields.
-  const menuRows = SETTINGS_FIELDS.length + 4;
-  return Math.min(Math.max(0, rows - 1), Math.max(2, rows - menuRows));
+  if (rows <= 3) return Math.max(0, Math.min(1, rows - 1));
+  // Three section headings and up to two backend diagnostics take extra rows.
+  const menuRows = SETTINGS_FIELDS.length + 5;
+  return Math.max(2, rows - menuRows);
 }
 
 export function SettingsView({
-  focused,
+  position,
   autoSave,
   connected,
   status,
@@ -51,11 +55,10 @@ export function SettingsView({
   busy = false,
   gitProfileName,
   unavailable = {},
-  showDatabases = false,
-  databaseLines = [],
+  databaseLines,
   rows = Infinity,
 }: {
-  focused: SettingsField;
+  position: SettingsPosition;
   autoSave: boolean | null;
   connected: boolean;
   status: SupervisorStatus | null;
@@ -63,8 +66,7 @@ export function SettingsView({
   busy?: boolean;
   gitProfileName?: string;
   unavailable?: UnavailableBackendActions;
-  showDatabases?: boolean;
-  databaseLines?: string[];
+  databaseLines: string[];
   rows?: number;
 }): React.ReactElement {
   const renderField = (
@@ -75,24 +77,20 @@ export function SettingsView({
     disabled = false,
   ) => (
     <Text key={field} wrap="truncate-end" dimColor={busy || disabled}>
-      <Text color={focused === field ? "cyan" : undefined}>
-        {focused === field ? "› " : "  "}
+      <Text color={position === field ? "cyan" : undefined}>
+        {position === field ? "› " : "  "}
         {label}
       </Text>
       {value ? ` · ${value}` : null}
       {hint ? <Text dimColor> · {hint}</Text> : null}
     </Text>
   );
-  const hints: Partial<Record<BackendSetting, string>> = {
+  const hints: Partial<Record<BackendControlField, string>> = {
     restart: "Keeps runs",
     kill: "Keeps runs",
     "clean-stop": "Stops runs and exits",
   };
-  const values: Partial<Record<BackendSetting, string | undefined>> = {
-    databases: showDatabases ? "Shown" : "Hidden",
-    "clear-cache": gitProfileName,
-  };
-  const menu: { field?: SettingsField; content: ReactNode }[] = [
+  const menu: { position?: SettingsPosition; content: ReactNode }[] = [
     {
       content: (
         <Text key="ui" bold color="cyan" wrap="truncate-end">
@@ -101,13 +99,29 @@ export function SettingsView({
       ),
     },
     {
-      field: "auto-save",
+      position: "auto-save",
       content: renderField(
         "auto-save",
         "Auto-save",
         autoSave === null ? "Loading…" : autoSave ? "On" : "Off",
       ),
     },
+    {
+      position: "databases",
+      content: (
+        <Text key="databases" bold color="cyan" wrap="truncate-end">
+          Linked databases
+        </Text>
+      ),
+    },
+    ...databaseLines.map((line, index) => ({
+      content: (
+        <Text key={`database-${index}`} wrap="truncate-end">
+          {"  "}
+          {line}
+        </Text>
+      ),
+    })),
     {
       content: (
         <Text key="backend" bold color="cyan" wrap="truncate-end">
@@ -139,30 +153,34 @@ export function SettingsView({
       ),
     });
   }
-  for (const { name } of BACKEND_ACTIONS) {
+  for (const name of BACKEND_CONTROL_FIELDS) {
     menu.push({
-      field: name,
+      position: name,
       content: renderField(
         name,
         BACKEND_LABELS[name],
-        values[name],
+        name === "clear-cache" ? gitProfileName : undefined,
         unavailable[name] ?? hints[name],
         Boolean(unavailable[name]),
       ),
     });
   }
-  const menuRows = Math.max(0, rows - databaseLines.length);
-  const focusedRow = menu.findIndex(({ field }) => field === focused);
-  const start = windowStart(menu.length, focusedRow, menuRows);
+  const currentRow = menu.findIndex((row) => row.position === position);
+  const databaseSectionRows = 1 + databaseLines.length;
+  // Keep the database page together when opening Settings or paging the list.
+  const visibleRows =
+    position === "databases"
+      ? databaseSectionRows
+      : position === "auto-save" && databaseSectionRows < rows
+        ? 1 + databaseSectionRows
+        : 1;
+  const start = Math.max(
+    windowStart(menu.length, currentRow, rows),
+    currentRow + visibleRows - rows,
+  );
   return (
     <Box flexDirection="column">
-      {menu.slice(start, start + menuRows).map(({ content }) => content)}
-      {databaseLines.map((line, index) => (
-        <Text key={index} wrap="truncate-end">
-          {"  "}
-          {line}
-        </Text>
-      ))}
+      {menu.slice(start, start + rows).map(({ content }) => content)}
     </Box>
   );
 }

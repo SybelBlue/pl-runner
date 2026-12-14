@@ -41,9 +41,7 @@ test(
       await waitUntil(/No profiles configured · :new/);
       view.stdin.write(":backend");
       view.stdin.write("\r");
-      await waitUntil(/› Linked databases · Hidden/);
-      view.stdin.write(" ");
-      await waitUntil(/› Linked databases · Shown/);
+      await waitUntil(/^Linked databases\n  No profiles configured\.$/m);
       view.stdin.write("\u001b[B".repeat(2));
       await waitUntil(/› Force-kill backend/);
       view.stdin.write("\r");
@@ -74,7 +72,10 @@ test(
       assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.match(view.lastFrame() ?? "", /› Restart backend/);
       assert.match(view.lastFrame() ?? "", /Auto-save · Off/);
-      assert.match(view.lastFrame() ?? "", /Linked databases · Shown/);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Linked databases\n  No profiles configured\.$/m,
+      );
     } catch (error) {
       const log = await fs
         .readFile(path.join(directory, "state", "backend.log"), "utf8")
