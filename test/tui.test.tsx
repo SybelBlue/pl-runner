@@ -221,8 +221,8 @@ test("shows all Postgres choices in wide and narrow config panes", () => {
       />,
       { columns },
     );
-  assert.match(frame(52), /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/);
-  assert.match(frame(42), /Postgres DB\n› ○ Shared  ● Persistent  ○ Ephemeral/);
+  assert.match(frame(52), /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/);
+  assert.match(frame(42), /Postgres DB\n› ○ Shared  ● Isolated  ○ Ephemeral/);
   const draft = { name: "example", config: gitConfig };
   assert.equal(displayProfileFieldValue(draft, isolation.key), "main");
   const isolated = updateProfileField(draft, isolation, "ephemeral");
@@ -472,7 +472,7 @@ test("summarizes an active run on one line and prioritizes database isolation", 
   const narrow = renderToString(<RunConfigBar config={longBranch} />, {
     columns: 32,
   });
-  assert.match(narrow, /^db persistent · ⊙ git a-branch.*…$/);
+  assert.match(narrow, /^db isolated · ⊙ git a-branch.*…$/);
   assert.equal(
     renderToString(<RunConfigBar config={{ ...gitConfig, branch: null }} />),
     "db shared · git · ✓ local only",

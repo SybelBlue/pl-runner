@@ -448,19 +448,19 @@ test(
 
       resize(104, 16);
       key("\u001b[A".repeat(2));
-      await waitFor(/› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/);
+      await waitFor(/› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/);
       assert.match(frame(), /Space cycle/);
       const databaseModes = [
         {
-          label: /› Postgres DB: ○ Shared  ● Persistent  ○ Ephemeral/,
+          label: /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/,
           value: "persistent",
         },
         {
-          label: /› Postgres DB: ○ Shared  ○ Persistent  ● Ephemeral/,
+          label: /› Postgres DB: ○ Shared  ○ Isolated  ● Ephemeral/,
           value: "ephemeral",
         },
         {
-          label: /› Postgres DB: ● Shared  ○ Persistent  ○ Ephemeral/,
+          label: /› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/,
           value: "off",
         },
       ];

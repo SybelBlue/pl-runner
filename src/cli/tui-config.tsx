@@ -49,6 +49,11 @@ export type ProfileDraft = {
 };
 
 const CHECK_MARK = "✓";
+const DATABASE_CHOICE_LABELS = {
+  main: "Shared",
+  persistent: "Isolated",
+  ephemeral: "Ephemeral",
+};
 const GIT_UPDATE_CHOICES = ["watch", "pull once", "local only"] as const;
 
 function gitUpdateMode(
@@ -104,9 +109,9 @@ export function RunConfigBar({
         <Box flexShrink={0}>
           <Text color="yellow">
             db{" "}
-            {config.isolated_database === "off"
-              ? "shared"
-              : config.isolated_database}
+            {DATABASE_CHOICE_LABELS[
+              databaseIsolationLabel(config.isolated_database)
+            ].toLowerCase()}
           </Text>
         </Box>
       ) : null}
@@ -399,7 +404,7 @@ export function configFields(config: LaunchConfig): ConfigField[] {
         key: "isolated_database",
         kind: "radio",
         choices: [...DATABASE_ISOLATION_MODES],
-        choiceLabels: { main: "Shared" },
+        choiceLabels: DATABASE_CHOICE_LABELS,
       },
       {
         section: "Source",
