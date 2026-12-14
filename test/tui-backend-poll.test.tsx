@@ -164,7 +164,7 @@ test(
       assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write("\u001b[B".repeat(4));
+      view.stdin.write("\u001b[B".repeat(5));
       await waitUntil(() => /› Clean stop/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
       const cleanStopPrompt =

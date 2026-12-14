@@ -28,23 +28,7 @@ export async function writeEffectivePrairieLearnConfig(options: {
   isolatedDatabase: DatabaseIsolation;
   env?: NodeJS.ProcessEnv;
 }): Promise<EffectiveConfig> {
-  const env = options.env ?? process.env;
-  const sourcePaths = env.PL_CONFIG_PATH
-    ? [resolveConfigPath(env.PL_CONFIG_PATH, options.launchPath)]
-    : [
-        path.join(os.homedir(), ".config", "prairielearn", "config.json"),
-        path.join(options.launchPath, "config.json"),
-        path.join(options.launchPath, "apps", "prairielearn", "config.json"),
-      ];
-  let config: Record<string, unknown> = {};
-  for (const sourcePath of sourcePaths) {
-    const source = await readConfigObject(
-      sourcePath,
-      Boolean(env.PL_CONFIG_PATH),
-    );
-    if (source) config = deepMerge(config, source);
-  }
-
+  const config = await readPrairieLearnConfig(options.launchPath, options.env);
   const databaseName =
     options.isolatedDatabase === "off"
       ? null
@@ -53,30 +37,69 @@ export async function writeEffectivePrairieLearnConfig(options: {
         : isolatedDatabaseName(options.instanceId);
   config.serverPort = String(options.port);
   if (databaseName) config.postgresqlDatabase = databaseName;
-  const postgresqlEnv: NodeJS.ProcessEnv = {};
-  // Forward only explicit settings; leave unspecified libpq settings inherited.
-  if (options.isolatedDatabase !== "off")
-    for (const [key, variable] of [
-      ["postgresqlHost", "PGHOST"],
-      ["postgresqlPort", "PGPORT"],
-      ["postgresqlUser", "PGUSER"],
-      ["postgresqlPassword", "PGPASSWORD"],
-    ]) {
-      const value = config[key];
-      if (value == null) continue;
-      if (
-        typeof value !== "string" &&
-        !(key === "postgresqlPort" && typeof value === "number")
-      )
-        throw new Error(`invalid PrairieLearn connection setting: ${key}`);
-      postgresqlEnv[variable] = String(value);
-    }
+  const postgresqlEnv =
+    options.isolatedDatabase === "off"
+      ? {}
+      : explicitPostgresEnvironment(config);
 
-  const configPath = path.join(options.runDir, "prairielearn-config.json");
+  const configPath = effectiveConfigPath(options.runDir);
   await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, {
     mode: 0o600,
   });
   return { path: configPath, databaseName, postgresqlEnv };
+}
+
+export async function readPrairieLearnConfig(
+  launchPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Record<string, unknown>> {
+  if (env.PL_CONFIG_PATH)
+    return (await readConfigObject(
+      resolveConfigPath(env.PL_CONFIG_PATH, launchPath),
+      true,
+    ))!;
+  let config: Record<string, unknown> = {};
+  for (const file of [
+    path.join(os.homedir(), ".config", "prairielearn", "config.json"),
+    path.join(launchPath, "config.json"),
+    path.join(launchPath, "apps", "prairielearn", "config.json"),
+  ]) {
+    const source = await readConfigObject(file, false);
+    if (source) config = deepMerge(config, source);
+  }
+  return config;
+}
+
+export function readEffectivePrairieLearnConfig(
+  runDir: string,
+): Promise<Record<string, unknown> | null> {
+  return readConfigObject(effectiveConfigPath(runDir), false);
+}
+
+function effectiveConfigPath(runDir: string): string {
+  return path.join(runDir, "prairielearn-config.json");
+}
+
+export function explicitPostgresEnvironment(
+  config: Record<string, unknown>,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, variable] of [
+    ["postgresqlHost", "PGHOST"],
+    ["postgresqlPort", "PGPORT"],
+    ["postgresqlUser", "PGUSER"],
+    ["postgresqlPassword", "PGPASSWORD"],
+  ]) {
+    const value = config[key];
+    if (value == null) continue;
+    if (
+      typeof value !== "string" &&
+      !(key === "postgresqlPort" && typeof value === "number")
+    )
+      throw new Error(`invalid PrairieLearn connection setting: ${key}`);
+    env[variable] = String(value);
+  }
+  return env;
 }
 
 export async function ensureIsolatedDatabase(

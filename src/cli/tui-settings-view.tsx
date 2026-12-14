@@ -1,6 +1,9 @@
 import React, { type ReactNode } from "react";
 import { Box, Text } from "ink";
-import { formatDatabaseDetails } from "../core/database.js";
+import {
+  linkedDatabaseEntries,
+  type DatabaseTarget,
+} from "../core/database.js";
 import type { HostInspection } from "../core/protocol.js";
 import type { SupervisorStatus } from "../core/types.js";
 import { BACKEND_ACTIONS } from "./tui-commands.js";
@@ -16,7 +19,13 @@ export const SETTINGS_FIELDS = [
 ] as const;
 export type SettingsField = (typeof SETTINGS_FIELDS)[number];
 type CachePosition = `cache:${string}`;
-export type SettingsPosition = SettingsField | "databases" | CachePosition;
+type DatabasePosition = `database:${string}`;
+export type SettingsPosition =
+  SettingsField | "databases" | CachePosition | DatabasePosition;
+type DatabaseRow = {
+  label: string;
+  target?: DatabaseTarget & { position: DatabasePosition };
+};
 export type BuildCacheTarget = {
   path: string;
   instanceId: string;
@@ -33,15 +42,24 @@ const BACKEND_LABELS: Record<BackendControlField, string> = {
   "clean-stop": "Clean stop",
 };
 
-export function linkedDatabaseLines(
+export function linkedDatabaseRows(
   connected: boolean,
   status: SupervisorStatus | null,
-): string[] {
+): DatabaseRow[] {
   if (!connected || !status)
-    return ["Database details unavailable · backend not connected"];
-  if (status.instances.length === 0) return ["No profiles configured."];
+    return [{ label: "Database details unavailable · backend not connected" }];
+  if (status.instances.length === 0)
+    return [{ label: "No profiles configured." }];
   return status.instances.flatMap((instance) =>
-    formatDatabaseDetails(instance).split("\n"),
+    linkedDatabaseEntries(instance).map(({ label, target }): DatabaseRow => ({
+      label,
+      target: target
+        ? {
+            ...target,
+            position: `database:${JSON.stringify([target.instanceId, target.runId, target.name])}`,
+          }
+        : undefined,
+    })),
   );
 }
 
@@ -114,7 +132,7 @@ export function SettingsView({
   dependencies,
   busy = false,
   unavailable = {},
-  databaseLines,
+  databaseRows,
   cacheRows,
   rows = Infinity,
 }: {
@@ -125,12 +143,12 @@ export function SettingsView({
   dependencies?: HostInspection["dependencies"];
   busy?: boolean;
   unavailable?: UnavailableBackendActions;
-  databaseLines: string[];
+  databaseRows: DatabaseRow[];
   cacheRows: BuildCacheRow[];
   rows?: number;
 }): React.ReactElement {
   const renderField = (
-    field: SettingsField | CachePosition,
+    field: SettingsField | CachePosition | DatabasePosition,
     label: string,
     value?: string,
     hint?: string,
@@ -177,11 +195,14 @@ export function SettingsView({
         </Text>
       ),
     },
-    ...databaseLines.map((line, index) => ({
-      content: (
-        <Text key={`database-${index}`} wrap="truncate-end">
+    ...databaseRows.map(({ label, target }, index) => ({
+      position: target?.position,
+      content: target ? (
+        renderField(target.position, label)
+      ) : (
+        <Text key={`database-${index}`} color="grey" wrap="truncate-end">
           {"  "}
-          {line}
+          {label}
         </Text>
       ),
     })),
@@ -236,11 +257,14 @@ export function SettingsView({
   const cacheHeadingRow = menu.findIndex(
     (row) => row.position === "build-caches",
   );
+  const databaseHeadingRow = menu.findIndex(
+    (row) => row.position === "databases",
+  );
   const currentRow = Math.max(
     0,
     menu.findIndex((row) => row.position === position),
   );
-  const databaseSectionRows = 1 + databaseLines.length;
+  const databaseSectionRows = 1 + databaseRows.length;
   // Keep the database page together when opening Settings or paging the list.
   const visibleRows =
     position === "databases"
@@ -249,10 +273,20 @@ export function SettingsView({
         ? 1 + databaseSectionRows
         : 1;
   const centeredStart = windowStart(menu.length, currentRow, rows);
-  const cachePageEnd = cacheHeadingRow + 1 + cacheRows.length;
+  const selectionSection = position.startsWith("cache:")
+    ? { start: cacheHeadingRow, length: cacheRows.length + 1 }
+    : position.startsWith("database:")
+      ? { start: databaseHeadingRow, length: databaseSectionRows }
+      : null;
   const start =
-    position.startsWith("cache:") && cacheRows.length + 1 <= rows
-      ? Math.min(cacheHeadingRow, Math.max(centeredStart, cachePageEnd - rows))
+    selectionSection && selectionSection.length <= rows
+      ? Math.min(
+          selectionSection.start,
+          Math.max(
+            centeredStart,
+            selectionSection.start + selectionSection.length - rows,
+          ),
+        )
       : Math.max(centeredStart, currentRow + visibleRows - rows);
   if (connected && dependencies) {
     menu.push({

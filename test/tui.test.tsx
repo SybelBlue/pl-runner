@@ -14,7 +14,7 @@ import {
 import {
   SettingsView,
   linkedBuildCacheRows,
-  linkedDatabaseLines,
+  linkedDatabaseRows,
 } from "../src/cli/tui-settings-view.tsx";
 import { completeCommand } from "../src/cli/tui-commands.tsx";
 import {
@@ -252,7 +252,7 @@ test("lists linked build caches by profile or path above backend controls", () =
       connected={true}
       status={status}
       dependencies={{ git: true, docker: false, pnpm: true, uv: true }}
-      databaseLines={linkedDatabaseLines(true, status)}
+      databaseRows={linkedDatabaseRows(true, status)}
       cacheRows={linkedBuildCacheRows(true, status, {
         buildCaches: [
           {
@@ -324,7 +324,7 @@ test("backend database details show run snapshots and refresh after reconnection
         autoSave={true}
         connected={connected}
         status={current}
-        databaseLines={linkedDatabaseLines(connected, current)}
+        databaseRows={linkedDatabaseRows(connected, current)}
         cacheRows={[{ label: "Build cache details unavailable." }]}
       />,
     );

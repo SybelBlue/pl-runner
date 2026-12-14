@@ -126,6 +126,8 @@ test(
         if (type === "hello") reply(status.backend);
         else if (type === "status.get" || type === "backend.status")
           reply(status);
+        else if (type === "instance.get")
+          reply(status.instances.find(({ id }) => id === payload.instanceId));
         else if (type === "host.inspect") {
           if (!payload.path) backendInspections += 1;
           reply({
@@ -347,6 +349,10 @@ test(
       key("\u001b[A");
       await waitFor(/› Auto-save · On/);
       key("\u001b[B");
+      await waitFor(/› alpha: main/);
+      key("\r");
+      await waitFor(/The PrairieLearn config for this run is unavailable/);
+      key("\u001b[B".repeat(names.length));
       await waitFor(/Linked build caches\n› shared: alpha, beta\n  gamma/);
       key("\u001b[6~");
       await waitFor(/^› omega$/m);
@@ -660,7 +666,7 @@ test(
       command("b");
       await waitFor(/^Linked databases$/m);
       await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
-      key("\u001b[B");
+      key("\u001b[B".repeat(names.length + 1));
       await waitFor(/^› shared: alpha, beta$/m);
       key("\r");
       await waitFor(

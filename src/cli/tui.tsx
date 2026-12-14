@@ -25,6 +25,7 @@ import {
   nextProfileName,
 } from "../core/instances.js";
 import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
+import { openDatabaseTerminal } from "./database-terminal.js";
 import { openRunLog } from "./log-editor.js";
 import {
   CommandCompletions,
@@ -56,7 +57,7 @@ import {
   SETTINGS_FIELDS,
   SettingsView,
   linkedBuildCacheRows,
-  linkedDatabaseLines,
+  linkedDatabaseRows,
   settingsListPageSizes,
   type BuildCacheTarget,
   type SettingsField,
@@ -74,6 +75,7 @@ import {
   type HostInspection,
 } from "../core/protocol.js";
 import { formatRunEventPrefix } from "../worker/event-log.js";
+import type { DatabaseTarget } from "../core/database.js";
 import type { DOMElement } from "ink";
 import type {
   InstanceStatus,
@@ -169,7 +171,8 @@ export function App(): React.ReactElement {
   const saveDisplayTimers = useRef(new Set<NodeJS.Timeout>());
   const profileActions = useRef(new Set<string>());
   const creating = useRef(false);
-  const [editorBusy, setEditorBusy] = useState(false);
+  const [terminalActivity, setTerminalActivity] = useState<string | null>(null);
+  const terminalBusy = useRef(false);
 
   const [fieldIndex, setFieldIndex] = useState(0);
   const [editing, setEditing] = useState<ProfileEditor | null>(null);
@@ -263,19 +266,32 @@ export function App(): React.ReactElement {
   const settingsRows = settingsWorkspace.hasMeasured
     ? settingsWorkspace.height
     : Math.max(0, rows - 2);
-  const databaseLines =
-    showSettings && !showHelp ? linkedDatabaseLines(connected, status) : [];
+  const databases =
+    showSettings && !showHelp ? linkedDatabaseRows(connected, status) : [];
   const buildCaches =
     showSettings && !showHelp
       ? linkedBuildCacheRows(connected, status, settingsHostInfo)
       : [];
   const { databaseRows, cacheRows } = settingsListPageSizes(
     settingsRows,
-    databaseLines.length,
+    databases.length,
     buildCaches.length,
   );
-  const maxDatabaseOffset = databaseLines.length - databaseRows;
-  const databaseStart = Math.min(databaseOffset, maxDatabaseOffset);
+  const databaseIndex = databases.findIndex(
+    ({ target }) => target?.position === settingsPosition,
+  );
+  const selectedDatabase = databases[databaseIndex]?.target;
+  const maxDatabaseOffset = databases.length - databaseRows;
+  const databaseStart = selectedDatabase
+    ? windowStart(databases.length, databaseIndex, databaseRows)
+    : Math.min(databaseOffset, maxDatabaseOffset);
+  const visibleDatabases = databases.slice(
+    databaseStart,
+    databaseStart + databaseRows,
+  );
+  const databaseTargets = databases.flatMap(({ target }) =>
+    target ? [target] : [],
+  );
   const cacheIndex = buildCaches.findIndex(
     ({ target }) => target?.position === settingsPosition,
   );
@@ -286,6 +302,7 @@ export function App(): React.ReactElement {
   );
   const settingsControls = [
     SETTINGS_FIELDS[0],
+    ...databaseTargets.map(({ position }) => position),
     ...cacheTargets.map(({ position }) => position),
     ...SETTINGS_FIELDS.slice(1),
   ];
@@ -527,7 +544,7 @@ export function App(): React.ReactElement {
   };
 
   const mouseNavigationEnabled =
-    inputPrompt === null && !fieldEditor && !editorBusy && !backendBusy;
+    inputPrompt === null && !fieldEditor && !terminalActivity && !backendBusy;
   const withMousePaused = useMouse((event) => {
     if (!mouseNavigationEnabled) return;
     if (
@@ -812,6 +829,44 @@ export function App(): React.ReactElement {
     setInputPrompt(next);
   };
 
+  const withForegroundTerminal = async (
+    activity: string,
+    action: (
+      withTerminal: (callback: () => Promise<void>) => Promise<void>,
+    ) => Promise<void>,
+  ) => {
+    if (terminalBusy.current) return;
+    terminalBusy.current = true;
+    setTerminalActivity(activity);
+    try {
+      await action((callback) =>
+        withMousePaused(() =>
+          suspendTerminal(async () => {
+            // Let Ink detach before handing the TTY to the foreground process.
+            await setImmediate();
+            stdin.pause();
+            await callback();
+          }),
+        ),
+      );
+    } finally {
+      terminalBusy.current = false;
+      setTerminalActivity(null);
+    }
+  };
+
+  const openLinkedDatabase = async (target: DatabaseTarget) => {
+    setNotice(null);
+    await withForegroundTerminal("Opening psql…", async (withTerminal) => {
+      const instance = await requestBackend(
+        "instance.get",
+        { instanceId: target.instanceId },
+        { autoStart: false },
+      );
+      await openDatabaseTerminal(instance, target, withTerminal);
+    });
+  };
+
   const confirmCacheClear = ({ instanceId, path }: BuildCacheTarget) => {
     updateInputPrompt({ action: "clear-cache", instanceId, path });
   };
@@ -948,22 +1003,9 @@ export function App(): React.ReactElement {
       }
       if (verb === "logs" && !args) {
         if (!run) throw new Error("This profile has no run logs yet.");
-        setEditorBusy(true);
-        try {
-          await openRunLog(run.runDir, (callback) =>
-            withMousePaused(() =>
-              suspendTerminal(async () => {
-                // Let Ink detach its listener, then stop Node's pending TTY
-                // read so it cannot consume the editor's first keystroke.
-                await setImmediate();
-                stdin.pause();
-                await callback();
-              }),
-            ),
-          );
-        } finally {
-          setEditorBusy(false);
-        }
+        await withForegroundTerminal("Opening log in editor…", (withTerminal) =>
+          openRunLog(run.runDir, withTerminal),
+        );
         return;
       }
 
@@ -1065,7 +1107,7 @@ export function App(): React.ReactElement {
   );
 
   useInput((rawInput, key) => {
-    if (editorBusy) return;
+    if (terminalBusy.current) return;
     const input = stripMouseReports(rawInput);
     const space = input === " " && !key.ctrl && !key.meta;
     const entered = promptInput.current;
@@ -1228,8 +1270,13 @@ export function App(): React.ReactElement {
       if (key.upArrow || key.downArrow) {
         const direction = key.upArrow ? -1 : 1;
         setSettingsPosition((current) => {
-          if (current === "databases")
-            return settingsControls[key.upArrow ? 0 : 1]!;
+          if (current === "databases") {
+            if (key.upArrow) return "auto-save";
+            return (
+              visibleDatabases.find(({ target }) => target)?.target?.position ??
+              settingsControls[1]!
+            );
+          }
           const index = settingsControls.indexOf(current) + direction;
           return settingsControls[
             Math.max(0, Math.min(index, settingsControls.length - 1))
@@ -1237,12 +1284,14 @@ export function App(): React.ReactElement {
         });
       } else if ((key.pageUp || key.pageDown) && canPageSettings) {
         const direction = key.pageUp ? -1 : 1;
-        if (selectedCache) {
+        if (selectedCache || selectedDatabase) {
+          const targets = selectedCache ? cacheTargets : databaseTargets;
+          const pageSize = selectedCache ? cacheRows : databaseRows;
           const index =
-            cacheTargets.indexOf(selectedCache) + direction * cacheRows;
+            targets.findIndex(({ position }) => position === settingsPosition) +
+            direction * pageSize;
           setSettingsPosition(
-            cacheTargets[Math.max(0, Math.min(index, cacheTargets.length - 1))]!
-              .position,
+            targets[Math.max(0, Math.min(index, targets.length - 1))]!.position,
           );
         } else {
           setSettingsPosition("databases");
@@ -1257,7 +1306,11 @@ export function App(): React.ReactElement {
           );
         }
       } else if (!backendActionInFlight.current) {
-        if (key.return && selectedCache) confirmCacheClear(selectedCache);
+        if (key.return && selectedDatabase)
+          void openLinkedDatabase(selectedDatabase).catch((error: unknown) =>
+            setNotice(message(error)),
+          );
+        else if (key.return && selectedCache) confirmCacheClear(selectedCache);
         else if (
           activeSettingsField &&
           (key.return || (space && activeSettingsField === "auto-save"))
@@ -1391,10 +1444,7 @@ export function App(): React.ReactElement {
               unavailable={{
                 "clean-stop": connected ? undefined : BACKEND_DISCONNECTED,
               }}
-              databaseLines={databaseLines.slice(
-                databaseStart,
-                databaseStart + databaseRows,
-              )}
+              databaseRows={visibleDatabases}
               cacheRows={buildCaches.slice(cacheStart, cacheStart + cacheRows)}
               rows={settingsRows}
             />
@@ -1553,14 +1603,18 @@ export function App(): React.ReactElement {
           <Text wrap="truncate-start">:{prompt.text}█</Text>
         ) : (
           <Text dimColor wrap="truncate-end">
-            {editorBusy
-              ? "Opening log in editor…"
+            {terminalActivity
+              ? terminalActivity
               : showHelp
                 ? ":back return · :help commands"
                 : showSettings
-                  ? canPageSettings
-                    ? `↑/↓ select · Enter activate · PgUp/PgDn ${selectedCache ? "caches" : "databases"} · :back`
-                    : "↑/↓ select · Enter activate · Space toggle · :back"
+                  ? selectedDatabase
+                    ? canPageSettings
+                      ? "↑/↓ select · Enter psql · PgUp/PgDn databases · :back"
+                      : "↑/↓ select · Enter psql · :back"
+                    : canPageSettings
+                      ? `↑/↓ select · Enter activate · PgUp/PgDn ${selectedCache ? "caches" : "databases"} · :back`
+                      : "↑/↓ select · Enter activate · Space toggle · :back"
                   : save?.state === "dirty"
                     ? ":w write · :revert discard · :help commands"
                     : selected
