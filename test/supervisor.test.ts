@@ -18,7 +18,10 @@ import type {
   WorkerState,
 } from "../src/core/types.ts";
 import { RUN_STOP_TIMEOUT_MS } from "../src/core/instances.ts";
-import { formatDatabaseDetails } from "../src/core/database.ts";
+import {
+  formatDatabaseDetails,
+  linkedDatabaseEntries,
+} from "../src/core/database.ts";
 
 const dockerConfig = (port: number): LaunchConfig => ({
   mode: "docker",
@@ -668,6 +671,169 @@ test("unresolved ephemeral databases remain visible after later runs and history
   assert.deepEqual(
     harness.saved.at(-1)?.instances[0]?.unresolvedDatabases,
     status.instances[0]?.unresolvedDatabases,
+  );
+});
+
+test("bulk drop cleans up only confirmed leftover ephemeral databases", async () => {
+  const run = runRecord(
+    "one",
+    "current",
+    "running",
+    "2026-01-01T00:00:10.000Z",
+  );
+  run.config = {
+    mode: "git",
+    path: "/pl",
+    branch: null,
+    port: 3000,
+    isolated_database: "ephemeral",
+    force_rebuild: false,
+    local_only: true,
+    no_watch_upstream: true,
+    quiet: true,
+  };
+  run.database = { name: "prairielearn_current", ephemeral: true };
+  const profile = { ...instanceRecord("one", run), config: run.config };
+  profile.unresolvedDatabases = [
+    {
+      runId: "old",
+      database: {
+        name: "prairielearn_old",
+        ephemeral: true,
+        cleanupStatus: "drop_failed",
+      },
+    },
+    {
+      runId: "other",
+      database: { name: "prairielearn_other", ephemeral: true },
+    },
+  ];
+  const shared = {
+    ...profile,
+    id: "shared",
+    currentRun: null,
+    unresolvedDatabases: [],
+    config: { ...run.config, isolated_database: "off" as const },
+  };
+  const persistent = runRecord("persistent", "saved", "stopped", run.updatedAt);
+  persistent.config = {
+    ...run.config,
+    port: 3001,
+    isolated_database: "persistent",
+  };
+  persistent.database = { name: "prairielearn_saved", ephemeral: false };
+  const state: SupervisorState = {
+    schemaVersion: 4,
+    migratedLegacyConfig: true,
+    instances: [profile, shared, instanceRecord("persistent", persistent)],
+  };
+  const calls: Array<{ runDir: string; name: string }> = [];
+  let failOther = true;
+  const harness = await createHarness(state, [], {
+    host: {
+      async dropDatabase(runDir, name) {
+        calls.push({ runDir, name });
+        if (name === "prairielearn_other" && failOther)
+          throw new Error("connection failed");
+      },
+    },
+  });
+  const before = await harness.supervisor.status();
+  const activeTarget = {
+    instanceId: "one",
+    runId: run.runId,
+    name: run.database.name,
+  };
+  const persistentTarget = {
+    instanceId: "persistent",
+    runId: persistent.runId,
+    name: persistent.database.name,
+  };
+  const oldTarget = {
+    instanceId: "one",
+    runId: "old",
+    name: "prairielearn_old",
+  };
+  const otherTarget = {
+    instanceId: "one",
+    runId: "other",
+    name: "prairielearn_other",
+  };
+  const activeEntries = linkedDatabaseEntries(before.instances[0]!);
+  const [persistentEntry] = linkedDatabaseEntries(before.instances[2]!);
+  assert.deepEqual(activeEntries[0]?.target, activeTarget);
+  assert.deepEqual(
+    activeEntries.map(({ dropTarget }) => dropTarget),
+    [undefined, oldTarget, otherTarget],
+  );
+  assert.equal(
+    linkedDatabaseEntries(before.instances[1]!)[0]?.dropTarget,
+    undefined,
+  );
+  assert.deepEqual(persistentEntry?.target, persistentTarget);
+  assert.equal(persistentEntry?.dropTarget, undefined);
+
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({
+      targets: [activeTarget, persistentTarget, oldTarget],
+    }),
+    {
+      dropped: [oldTarget.name],
+      failed: [activeTarget, persistentTarget].map(({ name }) => ({
+        name,
+        message: "This database is no longer eligible for cleanup.",
+      })),
+    },
+  );
+  assert.deepEqual(calls, [{ runDir: "/runs/old", name: oldTarget.name }]);
+
+  run.state = "stopped";
+  harness.workerStates.set(run.runDir, structuredClone(run));
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({
+      targets: [
+        { ...activeTarget, name: "postgres" },
+        activeTarget,
+        otherTarget,
+      ],
+    }),
+    {
+      dropped: [activeTarget.name],
+      failed: [
+        {
+          name: "postgres",
+          message: "This database is no longer eligible for cleanup.",
+        },
+        { name: otherTarget.name, message: "connection failed" },
+      ],
+    },
+  );
+  assert.deepEqual(calls, [
+    { runDir: "/runs/old", name: oldTarget.name },
+    { runDir: run.runDir, name: activeTarget.name },
+    { runDir: "/runs/other", name: otherTarget.name },
+  ]);
+  const after = await harness.supervisor.status();
+  assert.equal(after.instances[0]?.run?.database?.cleanupStatus, "dropped");
+  assert.equal(
+    harness.saved.at(-1)?.instances[0]?.currentRun?.database?.cleanupStatus,
+    "dropped",
+  );
+  assert.deepEqual(
+    after.instances[0]?.unresolvedDatabases?.map(({ runId }) => runId),
+    ["other"],
+  );
+  failOther = false;
+  assert.deepEqual(
+    await harness.supervisor.dropDatabases({ targets: [otherTarget] }),
+    {
+      dropped: [otherTarget.name],
+      failed: [],
+    },
+  );
+  assert.equal(
+    (await harness.supervisor.status()).instances[0]?.unresolvedDatabases,
+    undefined,
   );
 });
 

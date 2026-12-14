@@ -43,6 +43,16 @@ test(
           id: "scratch",
           name: "scratch",
           config,
+          unresolvedDatabases: [
+            {
+              runId: "older-run",
+              database: {
+                name: "prairielearn_older_test",
+                ephemeral: true,
+                cleanupStatus: "drop_failed",
+              },
+            },
+          ],
           run: {
             config,
             instanceId: "scratch",
@@ -64,7 +74,10 @@ test(
     };
     let polls = 0;
     let failStatusPolls = true;
+    let stopRequests = 0;
+    let finishCache: (() => void) | undefined;
     const cacheRequests: unknown[] = [];
+    const dropRequests: unknown[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
       let buffer = "";
@@ -80,10 +93,17 @@ test(
         if (request.type === "backend.status") polls += 1;
         if (request.type === "backend.clearCache") {
           cacheRequests.push(request.payload);
+          finishCache = () =>
+            socket.end(
+              `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
+            );
+        } else if (request.type === "backend.dropDatabases") {
+          dropRequests.push(request.payload);
           socket.end(
-            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { cleared: true, path: "/pl/.turbo/cache" } })}\n`,
+            `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result: { dropped: ["prairielearn_older_test"], failed: [] } })}\n`,
           );
         } else if (request.type === "instance.stop") {
+          stopRequests += 1;
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: false, error: { code: "STOP_TIMEOUT", message: "clean stop timed out" } })}\n`,
           );
@@ -97,7 +117,16 @@ test(
               ? status.backend
               : request.type === "logs.tail"
                 ? []
-                : status;
+                : request.type === "host.inspect"
+                  ? {
+                      buildCaches: [
+                        {
+                          path: "/pl/.turbo/cache",
+                          profiles: [{ id: "scratch", name: "scratch" }],
+                        },
+                      ],
+                    }
+                  : status;
           socket.end(
             `${JSON.stringify({ protocol: PROTOCOL_VERSION, id: request.id, ok: true, result })}\n`,
           );
@@ -126,14 +155,13 @@ test(
       );
       view.stdin.write(":backend");
       view.stdin.write("\r");
-      await waitUntil(() => /Backend controls/.test(view?.lastFrame() ?? ""));
-      view.stdin.write(":b databases");
-      view.stdin.write("\r");
       await waitUntil(() => {
         const frame = view?.lastFrame() ?? "";
         return (
           /transient status failure/.test(frame) &&
-          /backend not connected/.test(frame)
+          /^Linked databases\n  Database details unavailable · backend not connected$/m.test(
+            frame,
+          )
         );
       });
       assert.match(view.lastFrame() ?? "", /backend not connected/);
@@ -144,20 +172,28 @@ test(
         return (
           polls >= 2 &&
           /prairielearn_scratch_test/.test(frame) &&
-          /Backend controls · Running/.test(frame) &&
+          /^Linked build caches\n  scratch$/m.test(frame) &&
+          /Running · pid \d+/.test(frame) &&
           !/transient status failure/.test(frame)
         );
       });
-      assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Backend controls\n  \[ Running · pid 100 · vtest · protocol \d+ \]$/m,
+      );
       assert.doesNotMatch(view.lastFrame() ?? "", /transient status failure/);
       status.instances[0]!.run!.state = "running";
-      view.stdin.write(":backend clean-stop");
+      view.stdin.write("\u001b[B".repeat(7));
+      await waitUntil(() => /› Clean stop/.test(view?.lastFrame() ?? ""));
       view.stdin.write("\r");
-      await waitUntil(() =>
-        /Stop all managed instances and the backend\?[\s\S]*\[y\/N\]/.test(
-          view?.lastFrame() ?? "",
-        ),
-      );
+      const cleanStopPrompt =
+        /Stop all managed instances and the backend\?[\s\S]*\[y\/N\]/;
+      await waitUntil(() => cleanStopPrompt.test(view?.lastFrame() ?? ""));
+      view.stdin.write("\r");
+      await waitUntil(() => !cleanStopPrompt.test(view?.lastFrame() ?? ""));
+      assert.equal(stopRequests, 0);
+      view.stdin.write("\r");
+      await waitUntil(() => cleanStopPrompt.test(view?.lastFrame() ?? ""));
       view.stdin.write("y");
       await waitUntil(() =>
         /clean stop timed out/.test(view?.lastFrame() ?? ""),
@@ -166,23 +202,69 @@ test(
       await waitUntil(
         () =>
           polls >= pollsAfterFailure + 2 &&
-          /Backend controls · Running/.test(view?.lastFrame() ?? ""),
+          /Running · pid \d+/.test(view?.lastFrame() ?? ""),
       );
       assert.match(view.lastFrame() ?? "", /clean stop timed out/);
-      status.instances[0]!.run!.state = "stopped";
-      view.stdin.write(":backend clear-cache");
+      view.stdin.write("\u001b[A".repeat(3));
+      await waitUntil(() =>
+        /^› scratch \(clear cache\)$/m.test(view?.lastFrame() ?? ""),
+      );
       view.stdin.write("\r");
       await waitUntil(() =>
-        /Clear the shared Turbo build cache[\s\S]*\[y\/N\]/.test(
+        /Clear the Turbo build cache at “\/pl\/\.turbo\/cache”\?[\s\S]*\[y\/N\]/.test(
           view?.lastFrame() ?? "",
         ),
       );
       assert.deepEqual(cacheRequests, []);
       view.stdin.write("Y");
+      await waitUntil(() => cacheRequests.length === 1);
+      view.stdin.write("\r");
+      view.stdin.write(":backend clear-cache");
+      view.stdin.write("\r");
+      await waitUntil(() =>
+        /Wait for the backend action to finish/.test(view?.lastFrame() ?? ""),
+      );
+      assert.deepEqual(cacheRequests, [
+        { instanceId: "scratch", expectedPath: "/pl/.turbo/cache" },
+      ]);
+      finishCache?.();
+      finishCache = undefined;
       await waitUntil(() =>
         /Cleared shared build cache/.test(view?.lastFrame() ?? ""),
       );
-      assert.deepEqual(cacheRequests, [{ instanceId: "scratch" }]);
+      assert.deepEqual(cacheRequests, [
+        { instanceId: "scratch", expectedPath: "/pl/.turbo/cache" },
+      ]);
+      view.stdin.write("\u001b[A");
+      await waitUntil(() =>
+        /› Drop leftover ephemeral databases/.test(view?.lastFrame() ?? ""),
+      );
+      view.stdin.write("\r");
+      const dropPrompt =
+        /Permanently drop these leftover ephemeral databases\?\n  prairielearn_older_test[\s\S]*\[y\/N\]/;
+      await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
+      assert.doesNotMatch(view.lastFrame() ?? "", /prairielearn_scratch_test/);
+      view.stdin.write("n");
+      await waitUntil(() => !dropPrompt.test(view?.lastFrame() ?? ""));
+      assert.deepEqual(dropRequests, []);
+      view.stdin.write("\r");
+      await waitUntil(() => dropPrompt.test(view?.lastFrame() ?? ""));
+      view.stdin.write("y");
+      await waitUntil(() =>
+        /Dropped 1 linked database\./.test(view?.lastFrame() ?? ""),
+      );
+      assert.deepEqual(dropRequests, [
+        {
+          targets: [
+            {
+              instanceId: "scratch",
+              runId: "older-run",
+              name: "prairielearn_older_test",
+            },
+          ],
+        },
+      ]);
+      status.instances[0]!.run!.state = "stopped";
       view.stdin.write(":back");
       view.stdin.write("\r");
       await waitUntil(() =>
@@ -194,6 +276,7 @@ test(
         /Persistent databases are kept/.test(view?.lastFrame() ?? ""),
       );
     } finally {
+      finishCache?.();
       view?.unmount();
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (server.listening)

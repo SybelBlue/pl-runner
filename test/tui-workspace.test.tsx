@@ -110,6 +110,7 @@ test(
             name: string;
             config: LaunchConfig;
             path?: string;
+            includeBuildCaches?: boolean;
           };
         };
         const reply = (result: unknown) =>
@@ -125,6 +126,8 @@ test(
         if (type === "hello") reply(status.backend);
         else if (type === "status.get" || type === "backend.status")
           reply(status);
+        else if (type === "instance.get")
+          reply(status.instances.find(({ id }) => id === payload.instanceId));
         else if (type === "host.inspect") {
           if (!payload.path) backendInspections += 1;
           reply({
@@ -132,6 +135,27 @@ test(
             internetAvailable,
             currentBranch: "main",
             localBranches: ["main", "feature"],
+            ...(payload.includeBuildCaches
+              ? {
+                  buildCaches: [
+                    {
+                      path: "/main/.turbo/cache",
+                      profiles: [
+                        { id: "0", name: "alpha" },
+                        { id: "1", name: "beta" },
+                      ],
+                    },
+                    {
+                      path: "/branch/.turbo/cache",
+                      profiles: [{ id: "2", name: "gamma" }],
+                    },
+                    {
+                      path: "/other/.turbo/cache",
+                      profiles: [{ id: "7", name: "omega" }],
+                    },
+                  ],
+                }
+              : {}),
           });
         } else if (type === "logs.tail")
           reply(
@@ -235,6 +259,8 @@ test(
       });
       view = render(<Dashboard />);
       const key = (input: string) => view!.stdin.write(input);
+      const left = "\u001b[D";
+      const right = "\u001b[C";
       const command = (input: string) => {
         key(`:${input}`);
         key("\r");
@@ -268,9 +294,9 @@ test(
       key(":");
       await waitFor(/:\[l\]ogs · Open retained logs in your editor/);
       key("back[<65;80;20Mend ");
-      await waitFor(/databases · Toggle linked database details/);
+      await waitFor(/databases · Jump to linked databases/);
       key("\u001b[B");
-      await waitFor(/› databases · Toggle linked database details/);
+      await waitFor(/› databases · Jump to linked databases/);
       key("\u001b[B");
       await waitFor(/› restart · Restart the backend and preserve instances/);
       key("\t");
@@ -295,18 +321,57 @@ test(
       key("\r");
       await waitFor(/long tab name · stopped/);
       assert.match(tabStrip(), /‹/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/omega · stopped/);
-      key("\u001b[C");
-      await waitFor(/Backend controls · Running/);
+      key(right);
+      await waitFor(/Running · pid \d+/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
-      assert.match(frame(), /UI\nAuto-save · On/);
-      key("\u001b[C");
+      assert.match(
+        frame(),
+        /UI\n› Auto-save · On\nLinked databases\n  alpha: main/,
+      );
+      await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
+
+      resize(64, 6);
+      await waitFor(
+        () =>
+          /› Auto-save · On\nLinked databases\n  alpha: main[^\n]*\n  beta: main/.test(
+            frame(),
+          ) && /PgUp\/PgDn databases/.test(frame()),
+      );
+      key("\u001b[6~");
+      await waitFor(/Linked databases\n  gamma: main[^\n]*\n  delta: main/);
+      assert.doesNotMatch(frame(), /alpha: main/);
+      command("b databases");
+      await waitFor(/alpha: main/);
+      key(" ");
+      key("\r");
+      key("\u001b[A");
+      await waitFor(/› Auto-save · On/);
+      key("\u001b[B");
+      await waitFor(/› alpha: main \(shared;/);
+      key("\r");
+      await waitFor(/The PrairieLearn config for this run is unavailable/);
+      key("\u001b[B".repeat(names.length));
+      await waitFor(
+        /Linked build caches\n› shared: alpha, beta \(clear cache\)\n  gamma\n/,
+      );
+      key("\u001b[6~");
+      await waitFor(/^› omega \(clear cache\)$/m);
+      key("\r");
+      await waitFor(
+        /Clear the Turbo build cache at “\/other\/\.turbo\/cache”\?/,
+      );
+      key("n");
+      await waitFor(() => !/\[y\/N\]/.test(frame()));
+      resize(144, 28);
+
+      key(right);
       await waitFor(/Tail of run 0/);
       assert.match(tabStrip(), /\[alpha\]/);
-      key("\u001b[D");
-      await waitFor(/Backend controls · Running/);
-      key("\u001b[D");
+      key(left);
+      await waitFor(/Running · pid \d+/);
+      key(left);
       await waitFor(/omega · stopped/);
 
       resize(64, 15);
@@ -344,7 +409,7 @@ test(
       await waitFor(/Saving…/);
       assert.match(tabStrip(), /\[alpha…\]/);
       assert.match(frame(), /› Profile name: alpha-edited/);
-      key("\u001b[C");
+      key(right);
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
         frame(),
@@ -360,21 +425,21 @@ test(
       finishSave();
       finishSave = undefined;
       await waitFor(/alpha-edited/);
-      key("\u001b[D");
+      key(left);
       await waitFor(/alpha-edited · stopped/);
       assert.equal(status.instances[0]?.config.quiet, true);
 
       key("\u001b[B");
       await waitFor(/› Mode: ● Git  ○ Docker/);
-      assert.match(frame(), /Space toggle/);
       const beforeFastSave = view.frames.length;
-      key(" ");
+      key(right);
       await waitFor(
         () =>
           saveCount === 2 &&
           /› Mode: ○ Git  ● Docker/.test(frame()) &&
           !/Saving…/.test(frame()),
       );
+      assert.match(frame(), /←\/→ or Space toggle/);
       for (const rendered of view.frames.slice(beforeFastSave)) {
         assert.doesNotMatch(rendered, /Saving…/);
         assert.doesNotMatch(rendered.split("\n")[0] ?? "", /\[alpha\S*…\]/);
@@ -449,26 +514,35 @@ test(
       resize(104, 16);
       key("\u001b[A".repeat(2));
       await waitFor(/› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/);
-      assert.match(frame(), /Space cycle/);
+      assert.match(frame(), /←\/→ or Space cycle/);
+      const beforeDatabase = saveCount;
       const databaseModes = [
         {
-          label: /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/,
-          value: "persistent",
-        },
-        {
+          arrow: left,
           label: /› Postgres DB: ○ Shared  ○ Isolated  ● Ephemeral/,
           value: "ephemeral",
         },
         {
+          arrow: left,
+          label: /› Postgres DB: ○ Shared  ● Isolated  ○ Ephemeral/,
+          value: "persistent",
+        },
+        {
+          arrow: right,
+          label: /› Postgres DB: ○ Shared  ○ Isolated  ● Ephemeral/,
+          value: "ephemeral",
+        },
+        {
+          arrow: right,
           label: /› Postgres DB: ● Shared  ○ Isolated  ○ Ephemeral/,
           value: "off",
         },
       ];
-      for (const [index, { label, value }] of databaseModes.entries()) {
-        key(" ");
+      for (const [index, { arrow, label, value }] of databaseModes.entries()) {
+        key(arrow);
         await waitFor(
           () =>
-            saveCount === beforeBranch + 3 + index &&
+            saveCount === beforeDatabase + index + 1 &&
             label.test(frame()) &&
             !/Saving…/.test(frame()),
         );
@@ -495,7 +569,7 @@ test(
       );
       key("\u001b[A");
       await waitFor(/› Git updates: ○ Watch  ○ Pull once  ● Local only/);
-      key(" ");
+      key(right);
       await waitFor(
         () =>
           saveCount === beforeFlags + 2 &&
@@ -516,6 +590,9 @@ test(
       assert.equal(savedConfig().no_watch_upstream, true);
       key("\r");
       await waitFor(/↑\/↓ choose · Enter save/);
+      key(left);
+      await waitFor(/› Git updates: ● Watch  ○ Pull once  ○ Local only/);
+      assert.equal(saveCount, beforeFlags + 3);
       internetAvailable = false;
       await waitFor(/Offline · Git skips network updates/, 7_000);
       assert.match(
@@ -524,9 +601,12 @@ test(
       );
       assert.doesNotMatch(frame(), /↑\/↓ choose · Enter save/);
 
+      key(right);
       key(" ");
       key("\r");
-      key("\u001b[A".repeat(6));
+      key("\u001b[A");
+      await waitFor(/› Checkout: main · worktree/);
+      key("\u001b[A".repeat(5));
       await waitFor(/› Profile name: alpha-edited/);
       assert.match(frame(), /Offline · Git skips network updates/);
       assert.doesNotMatch(frame(), /Dependencies/);
@@ -540,7 +620,7 @@ test(
       await waitFor(
         () =>
           backendInspections > previousBackendInspections &&
-          /Dependencies · git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
+          /Dependencies: git ✓ · docker ✗ · pnpm ✓ · uv ✓/.test(frame()),
       );
       command("t alpha-edited");
       await waitFor(
@@ -585,6 +665,22 @@ test(
       command("n docker");
       await waitFor(/server-1 · stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
+      command("b");
+      await waitFor(/^Linked databases$/m);
+      await waitFor(/^Linked build caches\n  shared: alpha, beta$/m);
+      key("\u001b[B".repeat(names.length + 1));
+      await waitFor(/^› shared: alpha, beta \(clear cache\)$/m);
+      key("\r");
+      await waitFor(
+        /Clear the Turbo build cache at “\/main\/\.turbo\/cache”\?/,
+      );
+      key("n");
+      await waitFor(() => !/\[y\/N\]/.test(frame()));
+      command("backend clear-cache");
+      await waitFor(/^Select a Git profile first\.$/m);
+      assert.doesNotMatch(frame(), /\[y\/N\]/);
+      command("back");
+      await waitFor(/server-1 · stopped · localhost:3008/);
       const deletePrompt = /Delete “server-1”[\s\S]*\[y\/N\]/;
       for (const cancel of ["\r", "n", "\u001b"]) {
         command("delete");
@@ -678,7 +774,7 @@ test(
       await waitFor(/› Profile name: gamma-manual/);
       key("\u001b[B");
       await waitFor(/› Mode: ● Git  ○ Docker/);
-      key(" ");
+      key(right);
       await waitFor(/› Mode: ○ Git  ● Docker/);
       assert.match(frame(), /Profile name: gamma-manual/);
       key("\u001b[B".repeat(5));
@@ -687,7 +783,7 @@ test(
       await waitFor(/› Skip image pulls: ✓/);
       key("\u001b[A".repeat(5));
       await waitFor(/› Mode: ○ Git  ● Docker/);
-      key(" ");
+      key(left);
       await waitFor(/before switching modes with unsaved mode-specific edits/);
       assert.match(frame(), /› Mode: ○ Git  ● Docker/);
       command("revert");

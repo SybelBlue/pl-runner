@@ -365,6 +365,16 @@ test("retains five completed runs per profile without pruning another profile", 
     await Promise.all(
       histories.flat().map((runId) => fs.mkdir(path.join(runsDir, runId))),
     );
+    const unresolved = path.join(runsDir, "b-old");
+    await fs.mkdir(unresolved);
+    await fs.writeFile(path.join(unresolved, "prairielearn-config.json"), "{}");
+    await fs.writeFile(path.join(unresolved, "events.jsonl"), "");
+    state.instances[1]!.unresolvedDatabases = [
+      {
+        runId: "b-old",
+        database: { name: "prairielearn_b_old", ephemeral: true },
+      },
+    ];
     await pruneRunHistory(state, env, 5);
     assert.deepEqual(state.instances[0]?.history, [
       "a-2",
@@ -382,7 +392,14 @@ test("retains five completed runs per profile without pruning another profile", 
       "a-6",
       "b-1",
       "b-2",
+      "b-old",
     ]);
+    assert.deepEqual(await fs.readdir(unresolved), [
+      "prairielearn-config.json",
+    ]);
+    state.instances[1]!.unresolvedDatabases = [];
+    await pruneRunHistory(state, env, 5);
+    await assert.rejects(fs.access(unresolved), { code: "ENOENT" });
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

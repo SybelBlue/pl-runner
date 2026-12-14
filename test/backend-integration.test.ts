@@ -12,6 +12,7 @@ import { runtimePaths } from "../src/system/paths.ts";
 import { loadWorkerState } from "../src/backend/store.ts";
 import {
   PROTOCOL_VERSION,
+  type HostInspection,
   type ProtocolResponse,
 } from "../src/core/protocol.ts";
 import type {
@@ -507,7 +508,8 @@ test(
 
       backend = runBackend(env);
       await waitForSocket(socket);
-      const [firstPort, secondPort] = await availablePorts(2);
+      const [firstPort, secondPort, otherPort, missingPort] =
+        await availablePorts(4);
       const config = {
         mode: "git",
         path: project,
@@ -539,6 +541,13 @@ test(
       await request(socket, "instance.stop", { instanceId: running.id });
       await waitForState(socket, running.id, run.runId, "stopped");
       assert.deepEqual(await fs.readdir(paths.worktreesDir), []);
+      await assert.rejects(
+        request(socket, "backend.clearCache", {
+          instanceId: target.id,
+          expectedPath: path.join(linked, ".turbo", "cache"),
+        }),
+        /The linked build cache changed/,
+      );
       assert.equal(await fs.readFile(cachedArtifact, "utf8"), "cached build");
 
       const { stdout } = await execFile(
@@ -560,6 +569,43 @@ test(
         cleared: true,
         path: cache,
       });
+
+      const other = path.join(directory, "other project");
+      await execFile("git", ["init", "-b", "main", other]);
+      const otherProfile = await request<InstanceStatus>(
+        socket,
+        "instance.create",
+        {
+          name: "other",
+          config: { ...config, path: other, port: otherPort },
+        },
+      );
+      const missing = await request<InstanceStatus>(socket, "instance.create", {
+        name: "missing",
+        config: {
+          ...config,
+          path: path.join(directory, "missing"),
+          port: missingPort,
+        },
+      });
+      const info = await request<HostInspection>(socket, "host.inspect", {
+        mode: "git",
+        includeBuildCaches: true,
+      });
+      assert.deepEqual(info.buildCaches, [
+        {
+          path: cache,
+          profiles: [
+            { id: running.id, name: "running" },
+            { id: target.id, name: "linked" },
+          ],
+        },
+        {
+          path: path.join(await fs.realpath(other), ".turbo", "cache"),
+          profiles: [{ id: otherProfile.id, name: "other" }],
+        },
+        { path: null, profiles: [{ id: missing.id, name: "missing" }] },
+      ]);
     } finally {
       if (backend) {
         if (running) {

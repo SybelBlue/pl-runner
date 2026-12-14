@@ -55,8 +55,8 @@ const COMMANDS: CommandHint[] = [
   { name: "qa!", hint: "Discard all unsaved edits and quit" },
 ];
 
-const BACKEND_ACTIONS = [
-  { name: "databases", hint: "Toggle linked database details" },
+export const BACKEND_ACTIONS = [
+  { name: "databases", hint: "Jump to linked databases" },
   { name: "restart", hint: "Restart the backend and preserve instances" },
   { name: "kill", hint: "Force-kill only the backend" },
   { name: "clean-stop", hint: "Stop all instances and the backend, then quit" },
@@ -64,7 +64,7 @@ const BACKEND_ACTIONS = [
     name: "clear-cache",
     hint: "Clear the selected profile’s shared build cache",
   },
-];
+] as const;
 
 const PROFILE_MODES = [
   { name: "git", hint: "Create a Git profile" },

@@ -41,11 +41,9 @@ test(
       await waitUntil(/No profiles configured · :new/);
       view.stdin.write(":backend");
       view.stdin.write("\r");
-      await waitUntil(/Backend controls/);
-      view.stdin.write(":backend databases");
-      view.stdin.write("\r");
-      await waitUntil(/Linked databases/);
-      view.stdin.write(":backend kill");
+      await waitUntil(/^Linked databases\n  No profiles configured\.$/m);
+      view.stdin.write("\u001b[B".repeat(2));
+      await waitUntil(/› Force-kill · Keeps runs/);
       view.stdin.write("\r");
       await waitUntil(/Backend killed/);
       await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -61,7 +59,7 @@ test(
       view.stdin.write(":settings");
       view.stdin.write("\r");
       await waitUntil(/\[settings\]/);
-      await waitUntil(/Auto-save · On/);
+      await waitUntil(/› Auto-save · On/);
       view.stdin.write(" ");
       await waitUntil(/Auto-save · Off/);
       assert.match(
@@ -71,9 +69,16 @@ test(
       view.stdin.write(":backend restart");
       view.stdin.write("\r");
       await waitUntil(/Backend restarted/);
-      assert.match(view.lastFrame() ?? "", /^Backend controls · Running$/m);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Backend controls\n  \[ Running · pid \d+ · v[^\n]+ · protocol \d+ \]$/m,
+      );
+      assert.match(view.lastFrame() ?? "", /› Restart · Keeps runs/);
       assert.match(view.lastFrame() ?? "", /Auto-save · Off/);
-      assert.match(view.lastFrame() ?? "", /Linked databases/);
+      assert.match(
+        view.lastFrame() ?? "",
+        /^Linked databases\n  No profiles configured\.$/m,
+      );
     } catch (error) {
       const log = await fs
         .readFile(path.join(directory, "state", "backend.log"), "utf8")

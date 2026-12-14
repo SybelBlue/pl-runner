@@ -25,6 +25,7 @@ import {
   nextProfileName,
 } from "../core/instances.js";
 import { mouseEventIsInside, stripMouseReports, useMouse } from "./mouse.js";
+import { openDatabaseTerminal } from "./database-terminal.js";
 import { openRunLog } from "./log-editor.js";
 import {
   CommandCompletions,
@@ -51,7 +52,17 @@ import {
   type ProfileDraft,
 } from "./tui-config.js";
 import { loadAutoSave, saveAutoSave } from "./tui-settings.js";
-import { formatDatabaseDetails } from "../core/database.js";
+import {
+  BACKEND_LIFECYCLE_FIELDS,
+  SETTINGS_FIELDS,
+  SettingsView,
+  linkedBuildCacheRows,
+  linkedDatabaseRows,
+  settingsListPageSizes,
+  type BuildCacheTarget,
+  type SettingsField,
+  type SettingsPosition,
+} from "./tui-settings-view.js";
 import {
   completeDirectoryPath,
   displayHomeRelativePath,
@@ -64,6 +75,11 @@ import {
   type HostInspection,
 } from "../core/protocol.js";
 import { formatRunEventPrefix } from "../worker/event-log.js";
+import {
+  DATABASE_DROP_TIMEOUT_MS,
+  type DatabaseTarget,
+  type IsolatedDatabaseTarget,
+} from "../core/database.js";
 import type { DOMElement } from "ink";
 import type {
   InstanceStatus,
@@ -74,7 +90,10 @@ import type {
 } from "../core/types.js";
 
 type LogColor = "cyan" | "green" | "yellow" | "red" | undefined;
-type BackendAction = "kill" | "restart" | "clean-stop" | "clear-cache";
+type BackendAction =
+  | { action: "kill" | "restart" | "clean-stop" }
+  | { action: "clear-cache"; instanceId: string; expectedPath?: string }
+  | { action: "drop-databases"; targets: IsolatedDatabaseTarget[] };
 
 type ProfileSave = { draft: ProfileDraft } & (
   { state: "dirty" | "saving" } | { state: "failed"; error: string }
@@ -83,7 +102,9 @@ type ProfileSaves = Record<string, ProfileSave | undefined>;
 
 type Confirmation =
   | { action: "clean-stop" }
-  | { action: "clear-cache" | "delete"; instanceId: string; name: string };
+  | { action: "drop-databases"; targets: IsolatedDatabaseTarget[] }
+  | { action: "clear-cache"; instanceId: string; name?: string; path?: string }
+  | { action: "delete"; instanceId: string; name: string };
 
 type ProfileEditor = EditingField & {
   instanceId: string;
@@ -100,6 +121,9 @@ const HOST_INSPECTION_INTERVAL = 5_000;
 const CONFIG_PANE_WIDTH = 52;
 const EMPTY_EVENTS: RunEvent[] = [];
 const SAVE_MARKERS = { dirty: "+", saving: "…", failed: "!" };
+const BACKEND_BUSY_NOTICE = "Wait for the backend action to finish.";
+const BACKEND_DISCONNECTED = "Backend is not connected.";
+const SELECT_GIT_PROFILE = "Select a Git profile first.";
 
 export async function launchTui(): Promise<void> {
   process.stdout.write(titlebarSequence(process.cwd()));
@@ -124,11 +148,13 @@ export function App(): React.ReactElement {
   const { columns, rows } = useWindowSize();
   const tabRef = useRef<DOMElement>(null);
   const workspaceRef = useRef<DOMElement>(null);
+  const settingsRef = useRef<DOMElement>(null);
   const logPaneRef = useRef<DOMElement>(null);
   const logWindowRef = useRef<DOMElement>(null);
   const logContentRef = useRef<DOMElement>(null);
   const tabBar = useBoxMetrics(tabRef);
   const workspace = useBoxMetrics(workspaceRef);
+  const settingsWorkspace = useBoxMetrics(settingsRef);
   const logPane = useBoxMetrics(logPaneRef);
   const logWindow = useBoxMetrics(logWindowRef);
   const logContent = useBoxMetrics(logContentRef);
@@ -153,13 +179,15 @@ export function App(): React.ReactElement {
   const saveDisplayTimers = useRef(new Set<NodeJS.Timeout>());
   const profileActions = useRef(new Set<string>());
   const creating = useRef(false);
-  const [editorBusy, setEditorBusy] = useState(false);
+  const [terminalActivity, setTerminalActivity] = useState<string | null>(null);
+  const terminalBusy = useRef(false);
 
   const [fieldIndex, setFieldIndex] = useState(0);
   const [editing, setEditing] = useState<ProfileEditor | null>(null);
   const [hostInspection, setHostInspection] = useState<{
     mode: LaunchConfig["mode"];
     path?: string;
+    settings: boolean;
     info: HostInspection;
   } | null>(null);
   const [directoryResults, setDirectoryResults] = useState<{
@@ -173,16 +201,22 @@ export function App(): React.ReactElement {
   const prompt = inputPrompt && "text" in inputPrompt ? inputPrompt : null;
   const confirmation =
     inputPrompt && "action" in inputPrompt ? inputPrompt : null;
+  const dropConfirmation =
+    confirmation?.action === "drop-databases" ? confirmation : null;
+  const [dropReviewOffset, setDropReviewOffset] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsPosition, setSettingsPosition] =
+    useState<SettingsPosition>("auto-save");
   const [autoSave, setAutoSave] = useState<boolean | null>(null);
   const autoSaveMode = useRef<boolean | null>(null);
   const savingSettings = useRef(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [backendBusy, setBackendBusy] = useState(false);
+  const backendActionInFlight = useRef(false);
   const [backendMessage, setBackendMessage] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
-  const [showDatabases, setShowDatabases] = useState(false);
+  const [databaseOffset, setDatabaseOffset] = useState(0);
   const [backendPollingPaused, setBackendPollingPaused] = useState(false);
 
   const instances = status?.instances ?? [];
@@ -191,6 +225,7 @@ export function App(): React.ReactElement {
     instances.findIndex((instance) => instance.id === selectedId),
   );
   const selected = instances[selectedIndex] ?? null;
+  const selectedGitProfile = selected?.config.mode === "git" ? selected : null;
   const run = selected?.run ?? null;
   const active = Boolean(run && isActive(run.state));
   const save = selected ? saves[selected.id] : undefined;
@@ -223,6 +258,9 @@ export function App(): React.ReactElement {
   const directoryMatches =
     directoryResults?.value === fieldEditor?.value ? directoryResults : null;
   const showingProfiles = !showSettings && !showHelp;
+  const settingsHostInfo = hostInspection?.settings
+    ? hostInspection.info
+    : undefined;
 
   const tabs = [...instances, null];
   const tabIndex = showSettings
@@ -236,6 +274,70 @@ export function App(): React.ReactElement {
   const workspaceRows = workspace.hasMeasured
     ? workspace.height
     : Math.max(2, rows - 4);
+  const settingsRows = settingsWorkspace.hasMeasured
+    ? settingsWorkspace.height
+    : Math.max(0, rows - 2);
+  const databases =
+    showSettings && !showHelp ? linkedDatabaseRows(connected, status) : [];
+  const dropTargets = databases.flatMap(({ dropTarget }) =>
+    dropTarget ? [dropTarget] : [],
+  );
+  const dropReviewLines = databaseReviewLines(
+    dropConfirmation?.targets ?? [],
+    columns,
+  );
+  const dropReviewRows = Math.max(1, rows - 3);
+  const maxDropReviewOffset = Math.max(
+    0,
+    dropReviewLines.length - dropReviewRows,
+  );
+  const dropReviewStart = Math.min(dropReviewOffset, maxDropReviewOffset);
+  const buildCaches =
+    showSettings && !showHelp
+      ? linkedBuildCacheRows(connected, status, settingsHostInfo)
+      : [];
+  const { databaseRows, cacheRows } = settingsListPageSizes(
+    settingsRows,
+    databases.length,
+    buildCaches.length,
+    dropTargets.length > 0,
+  );
+  const databaseIndex = databases.findIndex(
+    ({ target }) => target?.position === settingsPosition,
+  );
+  const selectedDatabase = databases[databaseIndex]?.target;
+  const maxDatabaseOffset = databases.length - databaseRows;
+  const databaseStart = selectedDatabase
+    ? windowStart(databases.length, databaseIndex, databaseRows)
+    : Math.min(databaseOffset, maxDatabaseOffset);
+  const visibleDatabases = databases.slice(
+    databaseStart,
+    databaseStart + databaseRows,
+  );
+  const databaseTargets = databases.flatMap(({ target }) =>
+    target ? [target] : [],
+  );
+  const cacheIndex = buildCaches.findIndex(
+    ({ target }) => target?.position === settingsPosition,
+  );
+  const selectedCache = buildCaches[cacheIndex]?.target;
+  const cacheStart = windowStart(buildCaches.length, cacheIndex, cacheRows);
+  const cacheTargets = buildCaches.flatMap(({ target }) =>
+    target ? [target] : [],
+  );
+  const settingsControls = [
+    SETTINGS_FIELDS[0],
+    ...databaseTargets.map(({ position }) => position),
+    ...(dropTargets.length ? (["drop-databases"] as const) : []),
+    ...cacheTargets.map(({ position }) => position),
+    ...SETTINGS_FIELDS.slice(1),
+  ];
+  const activeSettingsField = SETTINGS_FIELDS.find(
+    (field) => field === settingsPosition,
+  );
+  const canPageSettings = selectedCache
+    ? cacheRows > 0 && buildCaches.length > cacheRows
+    : databaseRows > 0 && maxDatabaseOffset > 0;
   const logRows = Math.max(1, logWindow.clientHeight);
   const events = tail && tail.runId === run?.runId ? tail.events : EMPTY_EVENTS;
   const maxLogOffset = Math.max(0, events.length - logRows);
@@ -362,6 +464,7 @@ export function App(): React.ReactElement {
           {
             mode: inspectionMode,
             ...(inspectionPath ? { path: resolvePath(inspectionPath) } : {}),
+            ...(showSettings ? { includeBuildCaches: true } : {}),
           },
           { autoStart: false },
         );
@@ -369,6 +472,7 @@ export function App(): React.ReactElement {
           setHostInspection({
             mode: inspectionMode,
             path: inspectionPath,
+            settings: showSettings,
             info,
           });
       } catch {
@@ -429,11 +533,14 @@ export function App(): React.ReactElement {
     if (id !== selectedId) setLogPosition(null);
   };
 
-  const openSettings = () => {
-    if (!showSettings) requestRefresh();
+  const openSettings = (position: SettingsPosition = "auto-save") => {
+    if (!showSettings) {
+      requestRefresh();
+      setPollError(null);
+    }
     setShowSettings(true);
+    setSettingsPosition(position);
     setShowHelp(false);
-    setPollError(null);
     setNotice(null);
   };
 
@@ -463,7 +570,7 @@ export function App(): React.ReactElement {
   };
 
   const mouseNavigationEnabled =
-    inputPrompt === null && !fieldEditor && !editorBusy && !backendBusy;
+    inputPrompt === null && !fieldEditor && !terminalActivity && !backendBusy;
   const withMousePaused = useMouse((event) => {
     if (!mouseNavigationEnabled) return;
     if (
@@ -646,29 +753,52 @@ export function App(): React.ReactElement {
     }
   };
 
-  const controlBackend = async (action: BackendAction, instanceId?: string) => {
+  const controlBackend = async (action: BackendAction) => {
+    if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
+    backendActionInFlight.current = true;
     setBackendBusy(true);
     setBackendMessage(null);
     setBackendError(null);
     setPollError(null);
     requestRefresh();
     try {
-      if (action === "clear-cache") {
+      if (action.action === "clear-cache") {
         const result = await requestBackend(
           "backend.clearCache",
-          { instanceId },
+          { instanceId: action.instanceId, expectedPath: action.expectedPath },
           { autoStart: false },
         );
         setBackendMessage(`Cleared shared build cache at ${result.path}`);
-      } else if (action === "restart") {
+      } else if (action.action === "drop-databases") {
+        const result = await requestBackend(
+          "backend.dropDatabases",
+          { targets: action.targets },
+          {
+            autoStart: false,
+            timeoutMs:
+              30_000 + action.targets.length * DATABASE_DROP_TIMEOUT_MS,
+          },
+        );
+        if (result.dropped.length)
+          setBackendMessage(
+            `Dropped ${result.dropped.length} linked database${result.dropped.length === 1 ? "" : "s"}.`,
+          );
+        if (result.failed.length)
+          setBackendError(
+            result.failed
+              .map(({ name, message }) => `${name} · ${message}`)
+              .join("\n"),
+          );
+      } else if (action.action === "restart") {
         const next = await restartBackend(
           connected ? status?.backend.pid : undefined,
         );
         setBackendPollingPaused(false);
         setStatus(next);
         setConnected(true);
+        setHostInspection(null);
         setBackendMessage(`Backend restarted (pid ${next.backend.pid}).`);
-      } else if (action === "clean-stop") {
+      } else if (action.action === "clean-stop") {
         await cleanStopBackend();
         exit();
       } else {
@@ -684,9 +814,19 @@ export function App(): React.ReactElement {
         );
       }
     } catch (error) {
-      setBackendError(message(error));
+      setBackendError(
+        action.action === "drop-databases" &&
+          error instanceof RemoteError &&
+          error.code === "NOT_FOUND"
+          ? "Select Restart to enable dropping linked databases."
+          : message(error),
+      );
     } finally {
+      backendActionInFlight.current = false;
       setBackendBusy(false);
+      setNotice((current) =>
+        current === BACKEND_BUSY_NOTICE ? null : current,
+      );
     }
   };
 
@@ -739,6 +879,69 @@ export function App(): React.ReactElement {
     setInputPrompt(next);
   };
 
+  const withForegroundTerminal = async (
+    activity: string,
+    action: (
+      withTerminal: (callback: () => Promise<void>) => Promise<void>,
+    ) => Promise<void>,
+  ) => {
+    if (terminalBusy.current) return;
+    terminalBusy.current = true;
+    setTerminalActivity(activity);
+    try {
+      await action((callback) =>
+        withMousePaused(() =>
+          suspendTerminal(async () => {
+            // Let Ink detach before handing the TTY to the foreground process.
+            await setImmediate();
+            stdin.pause();
+            await callback();
+          }),
+        ),
+      );
+    } finally {
+      terminalBusy.current = false;
+      setTerminalActivity(null);
+    }
+  };
+
+  const openLinkedDatabase = async (target: DatabaseTarget) => {
+    setNotice(null);
+    await withForegroundTerminal("Opening psql…", async (withTerminal) => {
+      const instance = await requestBackend(
+        "instance.get",
+        { instanceId: target.instanceId },
+        { autoStart: false },
+      );
+      await openDatabaseTerminal(instance, target, withTerminal);
+    });
+  };
+
+  const confirmCacheClear = ({ instanceId, path }: BuildCacheTarget) => {
+    updateInputPrompt({ action: "clear-cache", instanceId, path });
+  };
+
+  const activateSettingsField = async (field: SettingsField) => {
+    if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
+    setNotice(null);
+    if (field === "auto-save") {
+      await toggleAutoSave();
+      return;
+    }
+
+    if (showSettings) setSettingsPosition(field);
+    if (field === "clean-stop") {
+      if (!connected) throw new Error(BACKEND_DISCONNECTED);
+      checkCanClose(field);
+      openSettings(field);
+      updateInputPrompt({ action: field });
+    } else {
+      checkNoProfileWrites();
+      openSettings(field);
+      await controlBackend({ action: field });
+    }
+  };
+
   const executeConfirmation = async (confirmed: Confirmation) => {
     try {
       if (confirmed.action === "delete") {
@@ -761,8 +964,13 @@ export function App(): React.ReactElement {
       } else {
         if (confirmed.action === "clean-stop") checkCanClose("clean-stop");
         await controlBackend(
-          confirmed.action,
-          confirmed.action === "clear-cache" ? confirmed.instanceId : undefined,
+          confirmed.action === "clear-cache"
+            ? {
+                action: confirmed.action,
+                instanceId: confirmed.instanceId,
+                expectedPath: confirmed.path,
+              }
+            : confirmed,
         );
       }
     } catch (error) {
@@ -792,8 +1000,8 @@ export function App(): React.ReactElement {
       if (verb === "back" && !args) {
         if (showHelp) setShowHelp(false);
         else if (showSettings) {
-          if (backendBusy)
-            throw new Error("Wait for the backend action to finish.");
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
           requestRefresh();
           setShowSettings(false);
           setBackendPollingPaused(false);
@@ -806,38 +1014,35 @@ export function App(): React.ReactElement {
       if (verb === "tab" && args) {
         const target = findInstanceByName(instances, args);
         if (!target) throw new Error(`No profile named “${args}”.`);
-        if (backendBusy)
-          throw new Error("Wait for the backend action to finish.");
+        if (backendActionInFlight.current) throw new Error(BACKEND_BUSY_NOTICE);
         showProfile(target.id);
         return;
       }
       if (verb === "backend") {
-        if (backendBusy)
-          throw new Error("Wait for the backend action to finish.");
         if (!args || args === "databases") {
-          openSettings();
-          if (args) setShowDatabases((show) => !show);
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
+          if (args) setDatabaseOffset(0);
+          openSettings("databases");
         } else if (args === "clear-cache") {
-          if (!connected || selected?.config.mode !== "git")
-            throw new Error(
-              "Select a Git profile connected to the backend first.",
-            );
-          openSettings();
+          if (backendActionInFlight.current)
+            throw new Error(BACKEND_BUSY_NOTICE);
+          if (!connected) throw new Error(BACKEND_DISCONNECTED);
+          if (!selectedGitProfile) throw new Error(SELECT_GIT_PROFILE);
+          const cache = settingsHostInfo?.buildCaches?.find(({ profiles }) =>
+            profiles.some(({ id }) => id === selectedGitProfile.id),
+          );
+          openSettings(cache?.path ? `cache:${cache.path}` : "databases");
           updateInputPrompt({
             action: "clear-cache",
-            instanceId: selected.id,
-            name: selected.name,
+            instanceId: selectedGitProfile.id,
+            name: selectedGitProfile.name,
+            path: cache?.path ?? undefined,
           });
-        } else if (args === "clean-stop") {
-          checkCanClose("clean-stop");
-          openSettings();
-          updateInputPrompt({ action: "clean-stop" });
-        } else if (args === "restart" || args === "kill") {
-          checkNoProfileWrites();
-          openSettings();
-          await controlBackend(args);
         } else {
-          throw new Error("Unknown backend command · :help");
+          const action = BACKEND_LIFECYCLE_FIELDS.find((name) => name === args);
+          if (!action) throw new Error("Unknown backend command · :help");
+          await activateSettingsField(action);
         }
         return;
       }
@@ -851,22 +1056,9 @@ export function App(): React.ReactElement {
       }
       if (verb === "logs" && !args) {
         if (!run) throw new Error("This profile has no run logs yet.");
-        setEditorBusy(true);
-        try {
-          await openRunLog(run.runDir, (callback) =>
-            withMousePaused(() =>
-              suspendTerminal(async () => {
-                // Let Ink detach its listener, then stop Node's pending TTY
-                // read so it cannot consume the editor's first keystroke.
-                await setImmediate();
-                stdin.pause();
-                await callback();
-              }),
-            ),
-          );
-        } finally {
-          setEditorBusy(false);
-        }
+        await withForegroundTerminal("Opening log in editor…", (withTerminal) =>
+          openRunLog(run.runDir, withTerminal),
+        );
         return;
       }
 
@@ -968,7 +1160,7 @@ export function App(): React.ReactElement {
   );
 
   useInput((rawInput, key) => {
-    if (editorBusy) return;
+    if (terminalBusy.current) return;
     const input = stripMouseReports(rawInput);
     const space = input === " " && !key.ctrl && !key.meta;
     const entered = promptInput.current;
@@ -986,6 +1178,14 @@ export function App(): React.ReactElement {
       } else if (answer === "y") {
         updateInputPrompt(null);
         void executeConfirmation(entered);
+      } else if (
+        entered.action === "drop-databases" &&
+        (key.pageUp || key.pageDown)
+      ) {
+        const delta = key.pageUp ? -dropReviewRows : dropReviewRows;
+        setDropReviewOffset(
+          Math.max(0, Math.min(dropReviewStart + delta, maxDropReviewOffset)),
+        );
       }
       return;
     }
@@ -1116,15 +1316,81 @@ export function App(): React.ReactElement {
       else quit();
       return;
     }
-    if ((key.leftArrow || key.rightArrow) && !backendBusy) {
-      showTab(cycleIndex(tabIndex, tabs.length, key.leftArrow ? -1 : 1));
+    const horizontalDirection = key.leftArrow ? -1 : key.rightArrow ? 1 : null;
+    const radioDirection =
+      showingProfiles && field?.kind === "radio" ? horizontalDirection : null;
+    if (
+      horizontalDirection !== null &&
+      radioDirection === null &&
+      !backendBusy
+    ) {
+      showTab(cycleIndex(tabIndex, tabs.length, horizontalDirection));
       return;
     }
-    if (showSettings && !showHelp && (space || key.return)) {
-      void toggleAutoSave();
+    if (showSettings && !showHelp) {
+      if (key.upArrow || key.downArrow) {
+        const direction = key.upArrow ? -1 : 1;
+        setSettingsPosition((current) => {
+          if (current === "databases") {
+            if (key.upArrow) return "auto-save";
+            return (
+              visibleDatabases.find(({ target }) => target)?.target?.position ??
+              settingsControls[1]!
+            );
+          }
+          const index = settingsControls.indexOf(current) + direction;
+          return settingsControls[
+            Math.max(0, Math.min(index, settingsControls.length - 1))
+          ]!;
+        });
+      } else if ((key.pageUp || key.pageDown) && canPageSettings) {
+        const direction = key.pageUp ? -1 : 1;
+        if (selectedCache || selectedDatabase) {
+          const targets = selectedCache ? cacheTargets : databaseTargets;
+          const pageSize = selectedCache ? cacheRows : databaseRows;
+          const index =
+            targets.findIndex(({ position }) => position === settingsPosition) +
+            direction * pageSize;
+          setSettingsPosition(
+            targets[Math.max(0, Math.min(index, targets.length - 1))]!.position,
+          );
+        } else {
+          setSettingsPosition("databases");
+          setDatabaseOffset((offset) =>
+            Math.max(
+              0,
+              Math.min(
+                maxDatabaseOffset,
+                Math.min(offset, maxDatabaseOffset) + direction * databaseRows,
+              ),
+            ),
+          );
+        }
+      } else if (!backendActionInFlight.current) {
+        if (key.return && selectedDatabase)
+          void openLinkedDatabase(selectedDatabase).catch((error: unknown) =>
+            setNotice(message(error)),
+          );
+        else if (key.return && selectedCache) confirmCacheClear(selectedCache);
+        else if (
+          key.return &&
+          settingsPosition === "drop-databases" &&
+          dropTargets.length
+        ) {
+          setDropReviewOffset(0);
+          updateInputPrompt({ action: "drop-databases", targets: dropTargets });
+        } else if (
+          activeSettingsField &&
+          (key.return || (space && activeSettingsField === "auto-save"))
+        )
+          void activateSettingsField(activeSettingsField).catch(
+            (error: unknown) => setNotice(message(error)),
+          );
+      }
       return;
     }
     if (!showingProfiles || !selected) return;
+    const cycleDirection = space ? 1 : radioDirection;
     if (key.pageUp || key.pageDown) scrollLogs(key.pageUp ? logRows : -logRows);
     else if (key.end) setLogPosition(null);
     else if (key.home) scrollLogs(events.length);
@@ -1139,14 +1405,19 @@ export function App(): React.ReactElement {
           ),
         ),
       );
-    } else if ((key.return || space) && field && draft && !active) {
+    } else if (
+      (key.return || cycleDirection !== null) &&
+      field &&
+      draft &&
+      !active
+    ) {
       if (
         profileSaves.current[selected.id]?.state === "saving" ||
         profileActions.current.has(selected.id) ||
         (gitUpdatesLocked && field.key === "git_updates")
       )
         return;
-      if (field.key === "mode" && space) {
+      if (field.key === "mode" && cycleDirection !== null) {
         const { mode, port, quiet } = draft.config;
         const baseline = profileConfigForMode(selected, mode);
         if (save && !configsMatch(draft.config, { ...baseline, port, quiet })) {
@@ -1164,7 +1435,7 @@ export function App(): React.ReactElement {
           config: { ...next, port, quiet },
         });
       } else if (
-        space &&
+        cycleDirection !== null &&
         (field.kind === "boolean" || field.kind === "radio")
       ) {
         const choices = fieldChoices(field)!;
@@ -1174,7 +1445,9 @@ export function App(): React.ReactElement {
           updateProfileField(
             draft,
             field,
-            choices[cycleIndex(choices.indexOf(value), choices.length, 1)]!,
+            choices[
+              cycleIndex(choices.indexOf(value), choices.length, cycleDirection)
+            ]!,
           ),
         );
       } else if (field.key !== "mode" && key.return) {
@@ -1192,7 +1465,9 @@ export function App(): React.ReactElement {
   });
 
   const feedback = confirmation
-    ? confirmationMessage(confirmation)
+    ? dropConfirmation
+      ? null
+      : confirmationMessage(confirmation)
     : (notice ??
       (save?.state === "failed" && showingProfiles
         ? `${save.error} · :w retry · :revert`
@@ -1210,7 +1485,26 @@ export function App(): React.ReactElement {
           saves={saves}
         />
       </Box>
-      {showHelp ? (
+      {dropConfirmation ? (
+        <Box
+          flexDirection="column"
+          flexGrow={1}
+          minHeight={0}
+          overflow="hidden"
+        >
+          <Text bold color="yellow" wrap="truncate-end">
+            {confirmationMessage(dropConfirmation)}
+          </Text>
+          {dropReviewLines
+            .slice(dropReviewStart, dropReviewStart + dropReviewRows)
+            .map((line, index) => (
+              <Text key={dropReviewStart + index} wrap="truncate-end">
+                {"  "}
+                {line}
+              </Text>
+            ))}
+        </Box>
+      ) : showHelp ? (
         <Box flexGrow={1} minHeight={0} overflow="hidden">
           <CommandHelp />
         </Box>
@@ -1221,30 +1515,62 @@ export function App(): React.ReactElement {
           overflow="hidden"
           flexDirection="column"
         >
-          <Box flexDirection="column" marginBottom={1} flexShrink={0}>
-            <Text bold color="cyan">
-              UI
-            </Text>
-            <Text wrap="truncate-end">
-              Auto-save ·{" "}
-              {autoSave === null ? "Loading…" : autoSave ? "On" : "Off"}
-              {autoSave !== null ? (
-                <Text dimColor> · Space or Enter to toggle</Text>
-              ) : null}
-            </Text>
-            {settingsError ? <Text color="red">{settingsError}</Text> : null}
+          <Box
+            ref={settingsRef}
+            flexDirection="column"
+            flexGrow={1}
+            flexBasis={0}
+            minHeight={0}
+            overflow="hidden"
+          >
+            <SettingsView
+              position={settingsPosition}
+              autoSave={autoSave}
+              connected={connected}
+              status={status}
+              dependencies={hostInspection?.info.dependencies}
+              busy={backendBusy}
+              unavailable={{
+                "clean-stop": connected ? undefined : BACKEND_DISCONNECTED,
+              }}
+              databaseRows={visibleDatabases}
+              canDropDatabases={dropTargets.length > 0}
+              cacheRows={buildCaches.slice(cacheStart, cacheStart + cacheRows)}
+              rows={settingsRows}
+            />
           </Box>
-          <BackendView
-            connected={connected}
-            status={status}
-            dependencies={hostInspection?.info.dependencies}
-            busy={backendBusy}
-            canClearCache={connected && selected?.config.mode === "git"}
-            showDatabases={showDatabases}
-            message={backendMessage}
-            error={backendError}
-            pollError={pollError}
-          />
+          <Box
+            flexDirection="column"
+            flexShrink={0}
+            maxHeight={Math.max(0, rows - 3)}
+            overflow="hidden"
+          >
+            {backendBusy ? (
+              <Text color="yellow" wrap="truncate-end">
+                Updating backend…
+              </Text>
+            ) : null}
+            {backendError ? (
+              <Text color="red" wrap="truncate-end">
+                {backendError}
+              </Text>
+            ) : null}
+            {pollError ? (
+              <Text color="red" wrap="truncate-end">
+                {pollError}
+              </Text>
+            ) : null}
+            {settingsError ? (
+              <Text color="red" wrap="truncate-end">
+                {settingsError}
+              </Text>
+            ) : null}
+            {backendMessage ? (
+              <Text color="green" wrap="truncate-end">
+                {backendMessage}
+              </Text>
+            ) : null}
+          </Box>
         </Box>
       ) : !selected || !draft ? (
         <Box flexGrow={1}>
@@ -1362,20 +1688,33 @@ export function App(): React.ReactElement {
       ) : null}
       <Box flexShrink={0} height={1}>
         {confirmation ? (
-          <Text color="yellow">[y/N]</Text>
+          <Text color="yellow" wrap="truncate-end">
+            [y/N]
+            {dropConfirmation && maxDropReviewOffset > 0
+              ? " · PgUp/PgDn review"
+              : ""}
+          </Text>
         ) : prompt !== null ? (
           <Text wrap="truncate-start">:{prompt.text}█</Text>
         ) : (
           <Text dimColor wrap="truncate-end">
-            {editorBusy
-              ? "Opening log in editor…"
-              : showHelp || showSettings
+            {terminalActivity
+              ? terminalActivity
+              : showHelp
                 ? ":back return · :help commands"
-                : save?.state === "dirty"
-                  ? ":w write · :revert discard · :help commands"
-                  : selected
-                    ? ":logs open in editor · :help commands"
-                    : ":new create profile · :help commands"}
+                : showSettings
+                  ? selectedDatabase
+                    ? canPageSettings
+                      ? "↑/↓ select · Enter psql · PgUp/PgDn databases · :back"
+                      : "↑/↓ select · Enter psql · :back"
+                    : canPageSettings
+                      ? `↑/↓ select · Enter activate · PgUp/PgDn ${selectedCache ? "caches" : "databases"} · :back`
+                      : "↑/↓ select · Enter activate · Space toggle · :back"
+                  : save?.state === "dirty"
+                    ? ":w write · :revert discard · :help commands"
+                    : selected
+                      ? ":logs open in editor · :help commands"
+                      : ":new create profile · :help commands"}
           </Text>
         )}
       </Box>
@@ -1421,11 +1760,27 @@ function actionErrorMessage(error: {
 }
 
 function confirmationMessage(confirmation: Confirmation): string {
+  if (confirmation.action === "drop-databases")
+    return "Permanently drop these leftover ephemeral databases?";
   return confirmation.action === "delete"
     ? `Delete “${confirmation.name}” and its retained logs? Persistent databases are kept.`
     : confirmation.action === "clear-cache"
-      ? `Clear the shared Turbo build cache for “${confirmation.name}”?`
+      ? confirmation.path
+        ? `Clear the Turbo build cache at “${confirmation.path}”?`
+        : `Clear the shared Turbo build cache for “${confirmation.name}”?`
       : "Stop all managed instances and the backend?";
+}
+
+function databaseReviewLines(
+  targets: IsolatedDatabaseTarget[],
+  columns: number,
+): string[] {
+  const width = Math.max(1, columns - 2);
+  return targets.flatMap(({ name }) =>
+    Array.from({ length: Math.ceil(name.length / width) }, (_, index) =>
+      name.slice(index * width, (index + 1) * width),
+    ),
+  );
 }
 
 function logScrollOffset(
@@ -1545,7 +1900,13 @@ function CommandHelp(): React.ReactElement {
         Brackets mark shortcuts · ↑/↓ select · Enter run · Tab complete
       </Text>
       <Text dimColor>
-        ←/→ tabs · ↑/↓ fields · Enter edit · Space toggle · Esc cancel
+        ←/→ radio options or tabs · ↑/↓ fields · Enter edit · Space toggle
+      </Text>
+      <Text dimColor>
+        Settings · ↑/↓ select · Enter activate · Space toggle
+      </Text>
+      <Text dimColor>
+        PgUp/PgDn page through linked databases or build caches
       </Text>
       <Text dimColor>PgUp/PgDn or wheel scroll logs · End follow</Text>
       <Text dimColor>Ctrl+C quit · Esc dismiss or quit</Text>
@@ -1555,81 +1916,6 @@ function CommandHelp(): React.ReactElement {
 
 export function canRestart(state: LifecycleState | undefined): boolean {
   return state === "running";
-}
-
-export function BackendView({
-  connected,
-  status,
-  dependencies,
-  busy = false,
-  canClearCache = false,
-  showDatabases = false,
-  message,
-  error,
-  pollError,
-}: {
-  connected: boolean;
-  status: SupervisorStatus | null;
-  dependencies?: HostInspection["dependencies"];
-  busy?: boolean;
-  canClearCache?: boolean;
-  showDatabases?: boolean;
-  message?: string | null;
-  error?: string | null;
-  pollError?: string | null;
-}): React.ReactElement {
-  return (
-    <Box flexDirection="column">
-      <Text bold color="cyan">
-        Backend controls · {connected ? "Running" : "Not connected"}
-      </Text>
-      {connected && status ? (
-        <Text wrap="truncate-end">
-          {`pid ${status.backend.pid} · v${status.backend.packageVersion} · protocol ${status.backend.protocolVersion}`}
-        </Text>
-      ) : null}
-      {connected && dependencies ? (
-        <Text wrap="truncate-end">
-          Dependencies ·{" "}
-          {Object.entries(dependencies)
-            .map(
-              ([command, available]) => `${command} ${available ? "✓" : "✗"}`,
-            )
-            .join(" · ")}
-        </Text>
-      ) : null}
-      <Text dimColor>
-        :backend databases · :backend restart · :backend kill
-      </Text>
-      <Text dimColor>
-        :backend clean-stop
-        {canClearCache ? " · :backend clear-cache" : ""}
-      </Text>
-      <Text dimColor>
-        Kill preserves runs · Clean stop stops runs and exits
-      </Text>
-      {showDatabases ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text bold>Linked databases</Text>
-          {!connected || !status ? (
-            <Text dimColor>
-              Database details unavailable: backend not connected.
-            </Text>
-          ) : status.instances.length === 0 ? (
-            <Text dimColor>No profiles configured.</Text>
-          ) : (
-            status.instances.map((instance) => (
-              <Text key={instance.id}>{formatDatabaseDetails(instance)}</Text>
-            ))
-          )}
-        </Box>
-      ) : null}
-      {busy ? <Text color="yellow">Updating backend…</Text> : null}
-      {message ? <Text color="green">{message}</Text> : null}
-      {error ? <Text color="red">{error}</Text> : null}
-      {pollError ? <Text color="red">{pollError}</Text> : null}
-    </Box>
-  );
 }
 
 export function ProfileHeader({

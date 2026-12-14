@@ -55,6 +55,9 @@
     "typescript": "^5.8.3"
   },
   "knip": {
+    "ignoreBinaries": [
+      "psql"
+    ],
     "entry": [
       "src/entrypoints/backend-entry.ts",
       "src/entrypoints/worker-entry.ts"
