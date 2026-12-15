@@ -42,8 +42,8 @@ export async function validateProjectPath(
   return true;
 }
 
-export async function git(cwd: string, args: string[]) {
-  return runCommand("git", args, { cwd });
+export async function git(cwd: string, args: string[], timeoutMs?: number) {
+  return runCommand("git", args, { cwd, timeoutMs });
 }
 
 export async function currentBranch(cwd: string): Promise<string | null> {

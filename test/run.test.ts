@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import timers, { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { applyOfflineDefaults, launchRun } from "../src/worker/run.ts";
 import type {
@@ -30,6 +31,10 @@ const recordDevLaunch = `exec node -e '
   fs.appendFileSync(process.env.PL_RELOAD_LOG, JSON.stringify({
     worktree: process.argv[1], file, config, mode
   }) + "\\n");
+  if (process.env.PL_TEST_RELOAD_FAILURES) {
+    if (typeof config.authName !== "string") process.exit(42);
+    if (config.authName === "Original User") process.on("SIGTERM", () => {});
+  }
   setInterval(() => {}, 1000);
 ' "$2"`;
 
@@ -227,6 +232,162 @@ fi
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
     await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a fetch that overlaps config reload fast-forwards the checkout before rebuilding", async (t) => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-run-upstream-test-"),
+  );
+  const bin = path.join(directory, "bin");
+  const runDir = path.join(directory, "run");
+  const project = path.join(directory, "project");
+  const remote = path.join(directory, "remote");
+  const publisher = path.join(directory, "publisher");
+  const source = path.join(directory, "source.json");
+  const log = path.join(directory, "dev.jsonl");
+  const heads = path.join(directory, "heads");
+  const deps = path.join(directory, "deps");
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  await Promise.all([fs.mkdir(bin), fs.mkdir(runDir), fs.mkdir(project)]);
+
+  const realGit = (await execFile("which", ["git"])).stdout.trim();
+  const gitIn = (cwd: string, ...args: string[]) =>
+    execFile(realGit, ["-C", cwd, ...args]);
+  const commit = (cwd: string, message: string) =>
+    gitIn(
+      cwd,
+      "-c",
+      "user.name=Runner Test",
+      "-c",
+      "user.email=runner@example.test",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-m",
+      message,
+    );
+  await gitIn(directory, "init", "--bare", remote);
+  await gitIn(project, "init", "-b", "main");
+  await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
+  await gitIn(project, "add", "Makefile");
+  await commit(project, "Initial");
+  const initial = (await gitIn(project, "rev-parse", "HEAD")).stdout.trim();
+  await gitIn(project, "remote", "add", "origin", remote);
+  await gitIn(project, "push", "-u", "origin", "main");
+  await gitIn(directory, "clone", "-b", "main", remote, publisher);
+
+  await fs.writeFile(source, JSON.stringify({ authName: "Before edit" }));
+  await writeHealthyRedisCli(bin);
+  await fs.writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh
+if [ "$1" = "fetch" ]; then
+  while [ ! -f "$PL_TEST_UPSTREAM_DIR/fetch-ready" ]; do sleep 0.05; done
+  "$PL_TEST_GIT" "$@" || exit $?
+  touch "$PL_TEST_UPSTREAM_DIR/fetch-held"
+  while [ ! -f "$PL_TEST_UPSTREAM_DIR/fetch-release" ]; do sleep 0.05; done
+  exit 0
+fi
+exec "$PL_TEST_GIT" "$@"
+`,
+    { mode: 0o755 },
+  );
+  await fs.writeFile(
+    path.join(bin, "make"),
+    `#!/bin/sh
+case "$3" in
+  dev)
+    "$PL_TEST_GIT" -C "$2" rev-parse HEAD >> "$PL_TEST_UPSTREAM_DIR/heads"
+    ${recordDevLaunch}
+    ;;
+  deps)
+    "$PL_TEST_GIT" -C "$2" rev-parse HEAD >> "$PL_TEST_UPSTREAM_DIR/deps"
+    ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+
+  const oldEnv = process.env;
+  process.env = {
+    ...oldEnv,
+    PATH: `${bin}:${oldEnv.PATH ?? ""}`,
+    PL_TEST_GIT: realGit,
+    PL_TEST_UPSTREAM_DIR: directory,
+  };
+  const realDelay = timers.setTimeout;
+  t.mock.method(
+    timers,
+    "setTimeout",
+    (ms?: number, value?: unknown, options?: { signal?: AbortSignal }) =>
+      realDelay(ms === 30_000 ? 100 : ms, value, options),
+  );
+  syncBuiltinESMExports();
+  const release = path.join(directory, "fetch-release");
+  let stopped = false;
+  let terminate: ((signal?: NodeJS.Signals) => void) | undefined;
+  const run = launchRun(
+    { ...baseConfig(project), local_only: false, no_watch_upstream: false },
+    logger,
+    false,
+    {
+      shouldStop: () => stopped,
+      onProcess: (stop) => {
+        terminate = stop;
+      },
+    },
+    {
+      instanceId: "upstream",
+      runId: "upstream",
+      runDir,
+      env: { ...process.env, PL_CONFIG_PATH: source, PL_RELOAD_LOG: log },
+    },
+  );
+  try {
+    await waitForDevLaunches(log, 1);
+    await fs.writeFile(
+      path.join(publisher, "updated.txt"),
+      "new upstream checkout",
+    );
+    await gitIn(publisher, "add", "updated.txt");
+    await commit(publisher, "Upstream change");
+    const upstream = (
+      await gitIn(publisher, "rev-parse", "HEAD")
+    ).stdout.trim();
+    await gitIn(publisher, "push");
+    await fs.writeFile(path.join(directory, "fetch-ready"), "");
+    await waitFor(
+      async () =>
+        fs.access(path.join(directory, "fetch-held")).then(
+          () => true,
+          () => false,
+        ),
+      "fetch to update the tracking ref",
+    );
+
+    await fs.writeFile(source, JSON.stringify({ authName: "After edit" }));
+    const [, reloaded] = await waitForDevLaunches(log, 2);
+    assert.equal(reloaded!.config.authName, "After edit");
+    assert.equal(await fs.readFile(heads, "utf8"), `${initial}\n${initial}\n`);
+    await assert.rejects(fs.access(deps), { code: "ENOENT" });
+
+    await fs.writeFile(release, "");
+    await waitForDevLaunches(log, 3);
+    assert.equal(await fs.readFile(deps, "utf8"), `${upstream}\n`);
+    assert.equal(
+      await fs.readFile(heads, "utf8"),
+      `${initial}\n${initial}\n${upstream}\n`,
+    );
+  } finally {
+    stopped = true;
+    terminate?.();
+    await fs.writeFile(path.join(directory, "fetch-ready"), "");
+    await fs.writeFile(release, "");
+    await run;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    process.env = oldEnv;
   }
 });
 
@@ -482,8 +643,15 @@ exit "$DROP_STATUS"
     }
 
     await t.test(
-      "reload reuses the isolated database and worktree up to stop",
-      async () => {
+      "reload escalates shutdown, defers connection edits and recovers in the same run",
+      async (scenario) => {
+        const setRealTimeout = globalThis.setTimeout;
+        scenario.mock.method(
+          globalThis,
+          "setTimeout",
+          (callback: () => void, ms?: number) =>
+            setRealTimeout(callback, ms === 15_000 ? 200 : ms),
+        );
         const source = path.join(directory, "explicit.json");
         const log = path.join(directory, "dev.jsonl");
         const dbLog = path.join(directory, "database.log");
@@ -530,6 +698,7 @@ exit "$DROP_STATUS"
               PL_CONFIG_PATH: source,
               PL_RELOAD_LOG: log,
               PL_RELOAD_DB_LOG: dbLog,
+              PL_TEST_RELOAD_FAILURES: "1",
               PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
             },
           },
@@ -563,7 +732,11 @@ exit "$DROP_STATUS"
 
           await fs.writeFile(
             source,
-            JSON.stringify({ ...original, authName: "Updated User" }),
+            JSON.stringify({
+              ...original,
+              postgresqlHost: "different.example.test",
+              authName: "Updated User",
+            }),
           );
           const [, second] = await waitForDevLaunches(log, 2);
           assert.equal(second!.worktree, first!.worktree);
@@ -572,9 +745,41 @@ exit "$DROP_STATUS"
             ...first!.config,
             authName: "Updated User",
           });
+          assert.equal(
+            warnings.filter((message) => message.includes("Run pl restart"))
+              .length,
+            1,
+          );
+          assert.ok(
+            warnings.some((message) => message.includes("Sending SIGKILL")),
+          );
           const create = `create initial.example.test ${name}\n`;
           assert.equal(await fs.readFile(dbLog, "utf8"), create);
           assert.equal(databases.length, 1);
+
+          await fs.writeFile(
+            source,
+            JSON.stringify({ ...original, authName: 42 }),
+          );
+          await waitForDevLaunches(log, 3);
+          await waitFor(
+            () =>
+              warnings.some((message) =>
+                message.includes("Waiting for a config edit"),
+              ),
+            "failed config reload recovery",
+          );
+          assert.equal(await fs.readFile(dbLog, "utf8"), create);
+          await fs.access(second!.worktree);
+
+          await fs.writeFile(
+            source,
+            JSON.stringify({ ...original, authName: "Recovered User" }),
+          );
+          const [, , , recovered] = await waitForDevLaunches(log, 4);
+          assert.equal(recovered!.worktree, first!.worktree);
+          assert.equal(recovered!.config.authName, "Recovered User");
+          assert.equal(recovered!.config.postgresqlDatabase, name);
 
           stopOnReload = true;
           await fs.writeFile(
@@ -583,7 +788,7 @@ exit "$DROP_STATUS"
           );
           await waitFor(() => stopped, "stop during reload");
           assert.equal(await run, 130);
-          assert.equal((await readDevLaunches(log)).length, 2);
+          assert.equal((await readDevLaunches(log)).length, 4);
           assert.equal(
             await fs.readFile(dbLog, "utf8"),
             create + `drop initial.example.test ${name}\n`,
@@ -596,7 +801,7 @@ exit "$DROP_STATUS"
           await assert.rejects(fs.access(second!.worktree), { code: "ENOENT" });
         } finally {
           stopped = true;
-          terminate?.();
+          terminate?.("SIGKILL");
           await run;
         }
       },
