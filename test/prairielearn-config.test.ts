@@ -4,12 +4,55 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  createEffectiveConfigRefresher,
   createEphemeralDatabase,
   dropEphemeralDatabase,
   ensureIsolatedDatabase,
   writeEffectivePrairieLearnConfig,
 } from "../src/worker/prairielearn-config.ts";
 import type { Logger } from "../src/core/types.ts";
+
+test("an optional config source must stay absent across refreshes before its settings are removed", async (t) => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-config-removal-"),
+  );
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  t.mock.method(os, "homedir", () => path.join(directory, "home"));
+  let now = 10_000;
+  t.mock.method(Date, "now", () => now);
+  const source = path.join(directory, "config.json");
+  const options = {
+    launchPath: directory,
+    runDir: directory,
+    instanceId: "a",
+    runId: "a",
+    port: 3000,
+    isolatedDatabase: "off" as const,
+    env: {},
+  };
+  await fs.writeFile(source, JSON.stringify({ authName: "Original" }));
+  const initial = await writeEffectivePrairieLearnConfig(options);
+  const refresh = createEffectiveConfigRefresher(options, initial, logger);
+  await fs.unlink(source);
+  assert.equal(await refresh(), false);
+  assert.deepEqual(
+    JSON.parse(await fs.readFile(initial.path, "utf8")),
+    initial.config,
+  );
+
+  await fs.writeFile(source, JSON.stringify({ authName: "Replacement" }));
+  now += 1_000;
+  assert.equal(await refresh(), true);
+  await fs.unlink(source);
+  assert.equal(await refresh(), false);
+  now += 100;
+  assert.equal(await refresh(), false);
+  now += 900;
+  assert.equal(await refresh(), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(initial.path, "utf8")), {
+    serverPort: "3000",
+  });
+});
 
 const logger: Logger = {
   error: () => undefined,

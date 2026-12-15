@@ -8,6 +8,7 @@ import { git, validateProjectPath } from "../system/git.js";
 import { resolvePath, withoutVirtualEnv } from "../system/path.js";
 import { runCommand, runInteractiveProcess } from "../system/process.js";
 import {
+  createEffectiveConfigRefresher,
   createEphemeralDatabase,
   dropEphemeralDatabase,
   ensureIsolatedDatabase,
@@ -15,7 +16,11 @@ import {
   type EffectiveConfig,
   type PostgresCommandOptions,
 } from "./prairielearn-config.js";
-import { startUpstreamWatch } from "./watch.js";
+import {
+  startConfigWatch,
+  startUpstreamWatch,
+  waitForConfigChange,
+} from "./watch.js";
 import type {
   CommandResult,
   GitConfig,
@@ -46,6 +51,8 @@ export type LaunchRuntime = {
   runDir: string;
   env?: NodeJS.ProcessEnv;
 };
+
+const RESTART_GRACE_MS = 15_000;
 
 export async function normalizeRunConfig(
   options: RunOptions,
@@ -172,24 +179,32 @@ export async function launchRun(
 
     if (control.shouldStop?.()) return 130;
 
+    let refreshConfig:
+      ReturnType<typeof createEffectiveConfigRefresher> | undefined;
     if (runtime) {
+      const configOptions = {
+        launchPath,
+        runDir: runtime.runDir,
+        instanceId: runtime.instanceId,
+        runId: runtime.runId,
+        port: config.port,
+        isolatedDatabase: config.isolated_database,
+        env: runtime.env,
+      };
       let effective: EffectiveConfig;
       try {
-        effective = await writeEffectivePrairieLearnConfig({
-          launchPath,
-          runDir: runtime.runDir,
-          instanceId: runtime.instanceId,
-          runId: runtime.runId,
-          port: config.port,
-          isolatedDatabase: config.isolated_database,
-          env: runtime.env,
-        });
+        effective = await writeEffectivePrairieLearnConfig(configOptions);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         control.onFailure?.("INVALID_CONFIG", message);
         logger.error(message);
         return 1;
       }
+      refreshConfig = createEffectiveConfigRefresher(
+        configOptions,
+        effective,
+        logger,
+      );
       databaseOptions = {
         env: { ...databaseEnv, ...effective.postgresqlEnv },
         user: effective.postgresqlEnv.PGUSER,
@@ -236,60 +251,133 @@ export async function launchRun(
 
     let rebuild =
       config.force_rebuild || (branchWorktree && config.internet_available);
-    while (true) {
-      if (control.shouldStop?.()) return 130;
-      if (rebuild) {
-        const deps = await runMakeDeps(
-          launchPath,
-          config.quiet,
-          logger,
-          control,
-        );
-        if (deps !== 0) return deps;
-      }
+    let configReload = false;
+    let restartDev: (() => void) | undefined;
+    let pendingUpstream: string | undefined;
+    const stopUpstreamWatch =
+      !config.local_only && !config.no_watch_upstream
+        ? await startUpstreamWatch(launchPath, logger, (revision) => {
+            pendingUpstream = revision;
+            restartDev?.();
+          })
+        : null;
+    try {
+      while (!control.shouldStop?.()) {
+        if (pendingUpstream) {
+          const nextRevision = pendingUpstream;
+          pendingUpstream = undefined;
+          const merge = await git(
+            launchPath,
+            ["merge", "--ff-only", nextRevision],
+            15_000,
+          );
+          if (merge.status === 0) {
+            rebuild = true;
+          } else {
+            logger.warn(
+              "Could not fast-forward to upstream. Continuing with the current checkout.",
+            );
+            logCommandOutput("stderr", merge.stderr, logger);
+          }
+        }
+        if (control.shouldStop?.()) return 130;
+        if (rebuild) {
+          const deps = await runMakeDeps(
+            launchPath,
+            config.quiet,
+            logger,
+            control,
+          );
+          if (deps !== 0) return deps;
+          rebuild = false;
+        }
+        if (control.shouldStop?.()) return 130;
+        if (await refreshConfig?.()) configReload = true;
+        if (control.shouldStop?.()) return 130;
+        if (pendingUpstream) continue;
 
-      if (control.shouldStop?.()) return 130;
-
-      logger.info("launching prairielearn...");
-      logger.info("--- make dev ---");
-
-      let terminateMake: ((signal?: NodeJS.Signals) => void) | undefined;
-      const watcher =
-        !config.local_only && !config.no_watch_upstream
-          ? await startUpstreamWatch(launchPath, logger, (signal) =>
-              terminateMake?.(signal),
-            )
-          : null;
-
-      control.onState?.("starting");
-      const status = await runInteractiveProcess(
-        "make",
-        ["-C", launchPath, "dev"],
-        {
-          quiet: config.quiet,
-          env: { ...launchEnv, FORCE_COLOR: "1" },
-          handleSignals: false,
-          onSpawn: (pid) => {
-            control.onSpawn?.(pid);
-            control.onState?.("running");
+        logger.info("launching prairielearn...");
+        logger.info("--- make dev ---");
+        control.onState?.("starting");
+        let terminateMake: ((signal?: NodeJS.Signals) => void) | undefined;
+        let restartTimer: NodeJS.Timeout | undefined;
+        restartDev = () => {
+          if (restartTimer || control.shouldStop?.()) return;
+          restartTimer = setTimeout(() => {
+            logger.warn(
+              `make dev did not stop after ${RESTART_GRACE_MS / 1_000}s. Sending SIGKILL.`,
+            );
+            terminateMake?.("SIGKILL");
+          }, RESTART_GRACE_MS);
+          restartTimer.unref();
+          terminateMake?.("SIGTERM");
+        };
+        const stopConfigWatch =
+          refreshConfig &&
+          startConfigWatch(
+            async (signal) => !control.shouldStop?.() && refreshConfig(signal),
+            () => {
+              if (control.shouldStop?.()) return;
+              logger.info("PrairieLearn config changed. Restarting.");
+              restartDev?.();
+            },
+          );
+        let configChanged = false;
+        const status = await runInteractiveProcess(
+          "make",
+          ["-C", launchPath, "dev"],
+          {
+            quiet: config.quiet,
+            env: { ...launchEnv, FORCE_COLOR: "1" },
+            handleSignals: false,
+            onSpawn: (pid) => {
+              control.onSpawn?.(pid);
+              control.onState?.("running");
+            },
+            onOutput: (source, chunk) =>
+              control.onOutput?.(source, chunk, "server"),
+            onExitRequest: (terminate) => {
+              terminateMake = terminate;
+              control.onProcess?.(terminate);
+            },
           },
-          onOutput: (source, chunk) =>
-            control.onOutput?.(source, chunk, "server"),
-          onExitRequest: (terminate) => {
-            terminateMake = terminate;
-            control.onProcess?.(terminate);
-          },
-        },
-      );
-      watcher?.stop();
+        ).finally(async () => {
+          clearTimeout(restartTimer);
+          restartDev = undefined;
+          configChanged = (await stopConfigWatch?.()) ?? false;
+        });
 
-      if (watcher?.didRestart()) {
-        rebuild = true;
-        control.onState?.("preparing");
-        continue;
+        if (control.shouldStop?.()) return 130;
+        if (restartTimer || configChanged || pendingUpstream) {
+          configReload = configChanged;
+          control.onState?.("preparing");
+          continue;
+        }
+        if (status !== 0 && configReload && refreshConfig) {
+          logger.warn(
+            `make dev exited with ${status} after reloading config. Waiting for a config edit.`,
+          );
+          const abort = new AbortController();
+          control.onProcess?.(() => abort.abort());
+          control.onSpawn?.(undefined);
+          if (control.shouldStop?.()) return 130;
+          control.onState?.("preparing");
+          if (
+            !(await waitForConfigChange(
+              refreshConfig,
+              abort.signal,
+              control.shouldStop,
+            ))
+          )
+            return 130;
+          continue;
+        }
+        logger.info(`make dev exited with ${status}`);
+        return status;
       }
-      logger.info(`make dev exited with ${status}`);
-      return status;
+      return 130;
+    } finally {
+      await stopUpstreamWatch?.();
     }
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
