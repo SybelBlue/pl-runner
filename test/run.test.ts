@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { applyOfflineDefaults, launchRun } from "../src/worker/run.ts";
 import type {
@@ -20,6 +21,17 @@ const logger: Logger = {
   warn: () => undefined,
   info: () => undefined,
 };
+
+const recordDevLaunch = `exec node -e '
+  const fs = require("node:fs");
+  const file = process.env.PL_CONFIG_PATH;
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  const mode = fs.statSync(file).mode & 0o777;
+  fs.appendFileSync(process.env.PL_RELOAD_LOG, JSON.stringify({
+    worktree: process.argv[1], file, config, mode
+  }) + "\\n");
+  setInterval(() => {}, 1000);
+' "$2"`;
 
 test("offline defaults disable network-dependent Git behavior", () => {
   const config: GitConfig = {
@@ -101,78 +113,117 @@ exit 0
   }
 });
 
-test("managed Git runs launch with a generated port override", async () => {
+test("managed Git runs refresh merged config and preserve the port override", async (t) => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "pl-run-port-test-"),
   );
   const bin = path.join(directory, "bin");
   const project = path.join(directory, "project");
   const runDir = path.join(directory, "run");
-  const marker = path.join(directory, "config-path");
-  await Promise.all([fs.mkdir(bin), fs.mkdir(project), fs.mkdir(runDir)]);
+  const fixtureHome = path.join(directory, "home");
+  const globalConfigDir = path.join(fixtureHome, ".config", "prairielearn");
+  const globalConfig = path.join(globalConfigDir, "config.json");
+  const app = path.join(project, "apps", "prairielearn");
+  const log = path.join(directory, "dev.jsonl");
+  t.mock.method(os, "homedir", () => fixtureHome);
+  await Promise.all([
+    fs.mkdir(bin),
+    fs.mkdir(app, { recursive: true }),
+    fs.mkdir(runDir),
+    fs.mkdir(globalConfigDir, { recursive: true }),
+  ]);
   await fs.writeFile(path.join(project, "Makefile"), "dev:\n\t@true\n");
   await fs.writeFile(
     path.join(project, "config.json"),
-    JSON.stringify({ authName: "Local User" }),
+    JSON.stringify({ authName: "Checkout User" }),
   );
   await fs.writeFile(
-    path.join(bin, "git"),
-    `#!/bin/sh
-if [ "$1" = "rev-parse" ]; then echo true; exit 0; fi
-if [ "$1" = "remote" ]; then echo 'origin https://github.com/PrairieLearn/PrairieLearn.git'; exit 0; fi
-exit 0
-`,
+    path.join(app, "config.json"),
+    JSON.stringify({ authName: "App User" }),
   );
+  await writeGitStub(bin);
   await fs.writeFile(
     path.join(bin, "make"),
     `#!/bin/sh
-printf '%s' "$PL_CONFIG_PATH" > ${JSON.stringify(marker)}
-exit 0
+if [ "$3" = "dev" ]; then
+  ${recordDevLaunch}
+fi
 `,
+    { mode: 0o755 },
   );
   await writeHealthyRedisCli(bin);
-  await Promise.all([
-    fs.chmod(path.join(bin, "git"), 0o755),
-    fs.chmod(path.join(bin, "make"), 0o755),
-  ]);
 
   const previousPath = process.env.PATH;
   process.env.PATH = `${bin}:${previousPath ?? ""}`;
-  const config: GitConfig = {
-    mode: "git",
-    path: project,
-    branch: null,
-    port: 3111,
-    isolated_database: "off",
-    force_rebuild: false,
-    local_only: true,
-    no_watch_upstream: true,
-    internet_available: true,
-    quiet: true,
-  };
+  let stopped = false;
+  let terminate: ((signal?: NodeJS.Signals) => void) | undefined;
+  const warnings: string[] = [];
+  const run = launchRun(
+    { ...baseConfig(project), port: 3111 },
+    { ...logger, warn: (message) => warnings.push(message) },
+    false,
+    {
+      shouldStop: () => stopped,
+      onProcess: (stop) => {
+        terminate = stop;
+      },
+    },
+    {
+      instanceId: "instance-a",
+      runId: "run-a",
+      runDir,
+      env: { ...process.env, PL_CONFIG_PATH: undefined, PL_RELOAD_LOG: log },
+    },
+  );
   try {
-    assert.equal(
-      await launchRun(
-        config,
-        logger,
-        false,
-        {},
-        {
-          instanceId: "instance-a",
-          runId: "run-a",
-          runDir,
-          env: process.env,
-        },
-      ),
-      0,
+    const [first] = await waitForDevLaunches(log, 1);
+    assert.deepEqual(first!.config, {
+      authName: "App User",
+      serverPort: "3111",
+    });
+    const initialStat = await fs.stat(first!.file);
+
+    await fs.writeFile(
+      globalConfig,
+      JSON.stringify({ authName: "Global User", serverPort: "9999" }),
     );
-    const configPath = await fs.readFile(marker, "utf8");
-    const effective = JSON.parse(
-      await fs.readFile(configPath, "utf8"),
-    ) as Record<string, unknown>;
-    assert.equal(effective.serverPort, "3111");
-    assert.equal(effective.authName, "Local User");
+    await delay(1_250);
+    assert.equal((await readDevLaunches(log)).length, 1);
+    assert.equal((await fs.stat(first!.file)).ino, initialStat.ino);
+
+    await fs.writeFile(globalConfig, '{"contains-secret":');
+    await waitFor(
+      () => warnings.some((message) => message.includes("Invalid JSON")),
+      "invalid config warning",
+    );
+    await delay(1_250);
+    assert.equal(warnings.length, 1);
+    assert.doesNotMatch(warnings[0]!, /contains-secret/);
+    assert.equal((await readDevLaunches(log)).length, 1);
+    assert.equal((await fs.stat(first!.file)).ino, initialStat.ino);
+
+    const temporary = path.join(globalConfigDir, "config.tmp");
+    await fs.writeFile(
+      temporary,
+      JSON.stringify({
+        authUid: "updated@example.test",
+        authName: "Global User",
+      }),
+    );
+    await fs.rename(temporary, globalConfig);
+    const [, second] = await waitForDevLaunches(log, 2);
+    assert.equal(second!.file, first!.file);
+    assert.equal(second!.mode, 0o600);
+    assert.notEqual((await fs.stat(second!.file)).ino, initialStat.ino);
+    assert.deepEqual(second!.config, {
+      authUid: "updated@example.test",
+      authName: "App User",
+      serverPort: "3111",
+    });
   } finally {
+    stopped = true;
+    terminate?.();
+    await run;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
     await fs.rm(directory, { recursive: true, force: true });
@@ -320,14 +371,24 @@ if [ "$1" = "-C" ] && [ "$3" = "start-postgres" ]; then
 fi
 if [ "$1" = "-C" ] && [ "$3" = "dev" ]; then
   printf '%s\n%s\n' "$2" "$(readlink "$2/s3rver")" > ${JSON.stringify(marker)}
+  if [ -n "$PL_RELOAD_LOG" ]; then
+    ${recordDevLaunch}
+  fi
 fi
 exit 0
 `,
   );
   await writeHealthyRedisCli(bin);
-  await fs.writeFile(path.join(bin, "createdb"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o755,
-  });
+  await fs.writeFile(
+    path.join(bin, "createdb"),
+    `#!/bin/sh
+if [ -n "$PL_RELOAD_DB_LOG" ]; then
+  printf 'create %s %s\n' "$PGHOST" "$3" >> "$PL_RELOAD_DB_LOG"
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
   await fs.writeFile(
     path.join(bin, "psql"),
     '#!/bin/sh\ncase "$*" in *server_version_num*) echo 160000 ;; esac\n',
@@ -337,7 +398,13 @@ exit 0
   );
   await fs.writeFile(
     path.join(bin, "dropdb"),
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi\nexit "$DROP_STATUS"\n',
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "dropdb (PostgreSQL) 16.0"; exit 0; fi
+if [ -n "$PL_RELOAD_DB_LOG" ]; then
+  printf 'drop %s %s\n' "$PGHOST" "$5" >> "$PL_RELOAD_DB_LOG"
+fi
+exit "$DROP_STATUS"
+`,
     { mode: 0o755 },
   );
   await fs.chmod(path.join(bin, "make"), 0o755);
@@ -413,6 +480,127 @@ exit 0
         }
       });
     }
+
+    await t.test(
+      "reload reuses the isolated database and worktree up to stop",
+      async () => {
+        const source = path.join(directory, "explicit.json");
+        const log = path.join(directory, "dev.jsonl");
+        const dbLog = path.join(directory, "database.log");
+        const warnings: string[] = [];
+        const databases: RunDatabase[] = [];
+        const original = {
+          authName: "Original User",
+          postgresqlHost: "initial.example.test",
+        };
+        await fs.writeFile(source, JSON.stringify(original));
+        let stopped = false;
+        let stopOnReload = false;
+        let terminate: ((signal?: NodeJS.Signals) => void) | undefined;
+        const run = launchRun(
+          {
+            ...baseConfig(project),
+            branch: "feature",
+            port: 3111,
+            isolated_database: "ephemeral",
+            internet_available: false,
+          },
+          { ...logger, warn: (message) => warnings.push(message) },
+          false,
+          {
+            shouldStop: () => stopped,
+            onState: (state) => {
+              if (stopOnReload && state === "preparing") stopped = true;
+            },
+            onProcess: (stop) => {
+              terminate = stop;
+            },
+            onDatabase: (database) => {
+              assert.ok(database);
+              databases.push(database);
+            },
+          },
+          {
+            instanceId: "instance-a",
+            runId: "branch-reload",
+            runDir,
+            env: {
+              ...process.env,
+              DROP_STATUS: "0",
+              PL_CONFIG_PATH: source,
+              PL_RELOAD_LOG: log,
+              PL_RELOAD_DB_LOG: dbLog,
+              PRAIRIELEARN_STATE_DIR: path.join(directory, "state"),
+            },
+          },
+        );
+        try {
+          const [first] = await waitForDevLaunches(log, 1);
+          const name = databases[0]!.name;
+          assert.deepEqual(first!.config, {
+            ...original,
+            serverPort: "3111",
+            postgresqlDatabase: name,
+          });
+
+          await fs.writeFile(
+            source,
+            JSON.stringify({
+              ...original,
+              postgresqlHost: "different.example.test",
+            }),
+          );
+          await waitFor(
+            () =>
+              warnings.some((message) => message.includes("Run pl restart")),
+            "database restart warning",
+          );
+          assert.equal((await readDevLaunches(log)).length, 1);
+          assert.deepEqual(
+            JSON.parse(await fs.readFile(first!.file, "utf8")),
+            first!.config,
+          );
+
+          await fs.writeFile(
+            source,
+            JSON.stringify({ ...original, authName: "Updated User" }),
+          );
+          const [, second] = await waitForDevLaunches(log, 2);
+          assert.equal(second!.worktree, first!.worktree);
+          assert.equal(second!.file, first!.file);
+          assert.deepEqual(second!.config, {
+            ...first!.config,
+            authName: "Updated User",
+          });
+          const create = `create initial.example.test ${name}\n`;
+          assert.equal(await fs.readFile(dbLog, "utf8"), create);
+          assert.equal(databases.length, 1);
+
+          stopOnReload = true;
+          await fs.writeFile(
+            source,
+            JSON.stringify({ ...original, authName: "Third User" }),
+          );
+          await waitFor(() => stopped, "stop during reload");
+          assert.equal(await run, 130);
+          assert.equal((await readDevLaunches(log)).length, 2);
+          assert.equal(
+            await fs.readFile(dbLog, "utf8"),
+            create + `drop initial.example.test ${name}\n`,
+          );
+          assert.deepEqual(databases[1], {
+            name,
+            ephemeral: true,
+            cleanupStatus: "dropped",
+          });
+          await assert.rejects(fs.access(second!.worktree), { code: "ENOENT" });
+        } finally {
+          stopped = true;
+          terminate?.();
+          await run;
+        }
+      },
+    );
   } finally {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
@@ -716,4 +904,47 @@ esac
 `,
   );
   await fs.chmod(redisCli, 0o755);
+}
+
+type DevLaunch = {
+  worktree: string;
+  file: string;
+  config: Record<string, unknown>;
+  mode: number;
+};
+
+async function readDevLaunches(file: string): Promise<DevLaunch[]> {
+  const text = await fs.readFile(file, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  return text
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => JSON.parse(line) as DevLaunch);
+}
+
+async function waitForDevLaunches(
+  file: string,
+  count: number,
+): Promise<DevLaunch[]> {
+  let launches: DevLaunch[] = [];
+  await waitFor(async () => {
+    launches = await readDevLaunches(file);
+    return launches.length >= count;
+  }, `dev launch ${count}`);
+  assert.equal(launches.length, count);
+  return launches;
+}
+
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  description: string,
+): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(25);
+  }
+  assert.fail(`timed out waiting for ${description}`);
 }

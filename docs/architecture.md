@@ -16,9 +16,9 @@ CLI ─────┴→ typed client ─→ (protocol/framing)      │       
 - The socket backend owns framing, subscriptions, protocol errors, and shutdown. It delegates validated operations to one application-level supervisor service.
 - The supervisor service owns profile and run behavior. One state queue serializes both worker refreshes and mutations so concurrent requests cannot overwrite newer state.
 - Persistence, worker control, and host operations are injected service gateways with production implementations backed by the state store and local processes.
-- One detached worker owns each run. Workers perform preparation, own child process groups, capture output, watch upstream Git state, and remain alive if the supervisor exits.
+- One detached worker owns each run. Workers perform preparation, own child process groups, capture output, and remain alive if the supervisor exits. Git workers watch PrairieLearn config sources and can also watch upstream Git state.
 - Git workers start shared PostgreSQL and Redis services from the stable source checkout before creating a branch worktree under the runner's persistent state directory. They require local Redis persistence and writes to be healthy before launch. Branch worktrees link s3rver storage back to the stable checkout and are removed during worker cleanup.
-- Named profiles have unique host ports and independent current runs and histories. Any number can be active concurrently. A run contains an immutable configuration snapshot.
+- Named profiles have unique host ports and independent current runs and histories. Any number can be active concurrently. A run contains an immutable profile snapshot.
 
 ## Source layout
 

@@ -8,6 +8,7 @@ import { git, validateProjectPath } from "../system/git.js";
 import { resolvePath, withoutVirtualEnv } from "../system/path.js";
 import { runCommand, runInteractiveProcess } from "../system/process.js";
 import {
+  createEffectiveConfigRefresher,
   createEphemeralDatabase,
   dropEphemeralDatabase,
   ensureIsolatedDatabase,
@@ -15,7 +16,7 @@ import {
   type EffectiveConfig,
   type PostgresCommandOptions,
 } from "./prairielearn-config.js";
-import { startUpstreamWatch } from "./watch.js";
+import { startConfigWatch, startUpstreamWatch } from "./watch.js";
 import type {
   CommandResult,
   GitConfig,
@@ -172,24 +173,32 @@ export async function launchRun(
 
     if (control.shouldStop?.()) return 130;
 
+    let refreshConfig:
+      ReturnType<typeof createEffectiveConfigRefresher> | undefined;
     if (runtime) {
+      const configOptions = {
+        launchPath,
+        runDir: runtime.runDir,
+        instanceId: runtime.instanceId,
+        runId: runtime.runId,
+        port: config.port,
+        isolatedDatabase: config.isolated_database,
+        env: runtime.env,
+      };
       let effective: EffectiveConfig;
       try {
-        effective = await writeEffectivePrairieLearnConfig({
-          launchPath,
-          runDir: runtime.runDir,
-          instanceId: runtime.instanceId,
-          runId: runtime.runId,
-          port: config.port,
-          isolatedDatabase: config.isolated_database,
-          env: runtime.env,
-        });
+        effective = await writeEffectivePrairieLearnConfig(configOptions);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         control.onFailure?.("INVALID_CONFIG", message);
         logger.error(message);
         return 1;
       }
+      refreshConfig = createEffectiveConfigRefresher(
+        configOptions,
+        effective,
+        logger,
+      );
       databaseOptions = {
         env: { ...databaseEnv, ...effective.postgresqlEnv },
         user: effective.postgresqlEnv.PGUSER,
@@ -249,42 +258,66 @@ export async function launchRun(
       }
 
       if (control.shouldStop?.()) return 130;
+      await refreshConfig?.();
+      if (control.shouldStop?.()) return 130;
 
-      logger.info("launching prairielearn...");
-      logger.info("--- make dev ---");
-
+      let restartRequested = false;
       let terminateMake: ((signal?: NodeJS.Signals) => void) | undefined;
-      const watcher =
+      const restartServer = () => {
+        if (restartRequested || control.shouldStop?.()) return;
+        restartRequested = true;
+        terminateMake?.("SIGTERM");
+      };
+      const upstreamWatch =
         !config.local_only && !config.no_watch_upstream
-          ? await startUpstreamWatch(launchPath, logger, (signal) =>
-              terminateMake?.(signal),
-            )
+          ? await startUpstreamWatch(launchPath, logger, restartServer)
           : null;
-
-      control.onState?.("starting");
-      const status = await runInteractiveProcess(
-        "make",
-        ["-C", launchPath, "dev"],
-        {
-          quiet: config.quiet,
-          env: { ...launchEnv, FORCE_COLOR: "1" },
-          handleSignals: false,
-          onSpawn: (pid) => {
-            control.onSpawn?.(pid);
-            control.onState?.("running");
+      if (control.shouldStop?.()) {
+        upstreamWatch?.stop();
+        return 130;
+      }
+      const stopConfigWatch =
+        refreshConfig &&
+        startConfigWatch(
+          async (signal) => !control.shouldStop?.() && refreshConfig(signal),
+          () => {
+            if (control.shouldStop?.()) return;
+            logger.info("PrairieLearn config changed; restarting");
+            restartServer();
           },
-          onOutput: (source, chunk) =>
-            control.onOutput?.(source, chunk, "server"),
-          onExitRequest: (terminate) => {
-            terminateMake = terminate;
-            control.onProcess?.(terminate);
-          },
-        },
-      );
-      watcher?.stop();
+        );
 
-      if (watcher?.didRestart()) {
-        rebuild = true;
+      let status: number;
+      try {
+        logger.info("launching prairielearn...");
+        logger.info("--- make dev ---");
+        control.onState?.("starting");
+        status = await runInteractiveProcess(
+          "make",
+          ["-C", launchPath, "dev"],
+          {
+            quiet: config.quiet,
+            env: { ...launchEnv, FORCE_COLOR: "1" },
+            handleSignals: false,
+            onSpawn: (pid) => {
+              control.onSpawn?.(pid);
+              control.onState?.("running");
+            },
+            onOutput: (source, chunk) =>
+              control.onOutput?.(source, chunk, "server"),
+            onExitRequest: (terminate) => {
+              terminateMake = terminate;
+              control.onProcess?.(terminate);
+            },
+          },
+        );
+      } finally {
+        upstreamWatch?.stop();
+        await stopConfigWatch?.();
+      }
+
+      if (restartRequested && !control.shouldStop?.()) {
+        rebuild = upstreamWatch?.didRestart() ?? false;
         control.onState?.("preparing");
         continue;
       }

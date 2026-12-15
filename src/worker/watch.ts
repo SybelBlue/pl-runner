@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { commitAgeSeconds, git, revision, upstreamRef } from "../system/git.js";
 import { formatRelativeTime } from "../system/format.js";
 import type { Logger } from "../core/types.js";
@@ -6,6 +7,26 @@ export type WatchHandle = {
   stop: () => void;
   didRestart: () => boolean;
 };
+
+export function startConfigWatch(
+  refresh: (signal: AbortSignal) => Promise<boolean>,
+  restart: () => void,
+): () => Promise<void> {
+  const abort = new AbortController();
+  const { signal } = abort;
+  const finished = (async () => {
+    while (await delay(1_000, true, { signal }).catch(() => false)) {
+      if (await refresh(signal)) {
+        if (!signal.aborted) restart();
+        return;
+      }
+    }
+  })();
+  return async () => {
+    abort.abort();
+    await finished;
+  };
+}
 
 export async function startUpstreamWatch(
   cwd: string,
@@ -40,7 +61,7 @@ export async function startUpstreamWatch(
     lastRevision = upstreamRevision;
     logger.info(`upstream revision changed: ${upstream.tracking}`);
     const head = await revision(cwd, "HEAD");
-    if (head && head !== upstreamRevision) {
+    if (!stopped && head && head !== upstreamRevision) {
       logger.info("upstream changed; restarting");
       restart = true;
       terminate("SIGTERM");
