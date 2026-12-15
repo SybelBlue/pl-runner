@@ -77,6 +77,8 @@ pnpm build
 
 Tests use isolated runtime/state directories and fake host commands; they do not require a real PrairieLearn checkout or Docker daemon.
 
+CI runs a single Linux job on Node.js 22 for pull requests and pushes to `main`. To run the same checks on macOS, manually dispatch **CI** and select `macos-latest`.
+
 ## Releasing
 
 From a clean branch, choose the version component to advance:
