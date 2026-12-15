@@ -65,7 +65,6 @@ import {
 } from "./tui-settings-view.js";
 import {
   completeDirectoryPath,
-  displayHomeRelativePath,
   resolvePath,
   type DirectorySuggestion,
 } from "../system/path.js";
@@ -126,23 +125,34 @@ const BACKEND_DISCONNECTED = "Backend is not connected.";
 const SELECT_GIT_PROFILE = "Select a Git profile first.";
 
 export async function launchTui(): Promise<void> {
-  process.stdout.write(titlebarSequence(process.cwd()));
-  const instance = render(<App />, {
-    exitOnCtrlC: false,
-    alternateScreen: true,
-  });
-  await instance.waitUntilExit();
+  // iTerm2 uses the icon title as the session name shown in the tab.
+  const titleTarget = process.env.TERM_PROGRAM === "iTerm.app" ? 1 : 0;
+  const setTerminalTitle = (profileName?: string) => {
+    process.stdout.write(titlebarSequence(titleTarget, profileName));
+  };
+  process.stdout.write(`\u001B[22;${titleTarget}t`);
+  try {
+    const instance = render(<App setTerminalTitle={setTerminalTitle} />, {
+      exitOnCtrlC: false,
+      alternateScreen: true,
+    });
+    await instance.waitUntilExit();
+  } finally {
+    process.stdout.write(`\u001B[23;${titleTarget}t`);
+  }
 }
 
-export function titlebarSequence(cwd: string, home?: string): string {
-  const title = displayHomeRelativePath(cwd, home).replace(
-    /[\u0000-\u001F\u007F]/g,
-    "",
-  );
-  return `\u001B]0;${title}\u0007`;
+export function titlebarSequence(target: 0 | 1, profileName?: string): string {
+  const name = profileName?.replace(/\p{Cc}/gu, "").trim();
+  const title = name ? `plrunner · ${name}` : "plrunner";
+  return `\u001B]${target};${title}\u0007`;
 }
 
-export function App(): React.ReactElement {
+export function App({
+  setTerminalTitle,
+}: {
+  setTerminalTitle?: (profileName?: string) => void;
+}): React.ReactElement {
   const { exit, suspendTerminal } = useApp();
   const { stdin } = useStdin();
   const { columns, rows } = useWindowSize();
@@ -225,6 +235,7 @@ export function App(): React.ReactElement {
     instances.findIndex((instance) => instance.id === selectedId),
   );
   const selected = instances[selectedIndex] ?? null;
+  const selectedName = selected?.name;
   const selectedGitProfile = selected?.config.mode === "git" ? selected : null;
   const run = selected?.run ?? null;
   const active = Boolean(run && isActive(run.state));
@@ -356,6 +367,10 @@ export function App(): React.ReactElement {
     pollGeneration.current += 1;
     setPollRevision((revision) => revision + 1);
   };
+
+  useEffect(() => {
+    if (!terminalActivity) setTerminalTitle?.(selectedName);
+  }, [selectedName, setTerminalTitle, terminalActivity]);
 
   useEffect(() => {
     let cancelled = false;

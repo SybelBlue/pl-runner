@@ -18,20 +18,6 @@ export function resolvePath(input: string): string {
   return path.resolve(expandHome(input));
 }
 
-export function displayHomeRelativePath(
-  input: string,
-  home = os.homedir(),
-): string {
-  if (!path.isAbsolute(input)) return input;
-  const relative = path.relative(path.resolve(home), path.resolve(input));
-  return relative &&
-    relative !== ".." &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-    ? relative
-    : input;
-}
-
 export async function completeDirectoryPath(
   input: string,
   cwd = process.cwd(),

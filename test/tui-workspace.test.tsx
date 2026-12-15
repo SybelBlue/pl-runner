@@ -227,6 +227,10 @@ test(
 
     let view: ReturnType<typeof render> | undefined;
     let exited = false;
+    const terminalProfileNames: (string | undefined)[] = [];
+    const setTerminalTitle = (profileName?: string) => {
+      terminalProfileNames.push(profileName);
+    };
     function Dashboard() {
       React.useEffect(() => {
         exited = false;
@@ -234,7 +238,7 @@ test(
           exited = true;
         };
       }, []);
-      return <App />;
+      return <App setTerminalTitle={setTerminalTitle} />;
     }
     const frame = () => view?.lastFrame() ?? "";
     const waitFor = async (
@@ -274,6 +278,8 @@ test(
       };
       const tabStrip = () => frame().split("\n")[0] ?? "";
       await waitFor(/Tail of run 0/);
+      await waitFor(() => terminalProfileNames.at(-1) === "alpha");
+      assert.deepEqual(terminalProfileNames, [undefined, "alpha"]);
       resize(144, 28);
       await waitFor(/Configuration.*Live logs/);
       assert.match(tabStrip(), /\[alpha\].*omega\s+\(settings\)\s*$/);
@@ -320,6 +326,7 @@ test(
       assert.match(frame(), /alpha · stopped/);
       key("\r");
       await waitFor(/long tab name · stopped/);
+      await waitFor(() => terminalProfileNames.at(-1) === longName);
       assert.match(tabStrip(), /‹/);
       key(right);
       await waitFor(/omega · stopped/);
@@ -409,6 +416,7 @@ test(
       await waitFor(/Saving…/);
       assert.match(tabStrip(), /\[alpha…\]/);
       assert.match(frame(), /› Profile name: alpha-edited/);
+      assert.equal(terminalProfileNames.at(-1), "alpha");
       key(right);
       await waitFor(/Log entry 31 for run 1/);
       assert.match(
@@ -427,6 +435,7 @@ test(
       await waitFor(/alpha-edited/);
       key(left);
       await waitFor(/alpha-edited · stopped/);
+      await waitFor(() => terminalProfileNames.at(-1) === "alpha-edited");
       assert.equal(status.instances[0]?.config.quiet, true);
 
       key("\u001b[B");

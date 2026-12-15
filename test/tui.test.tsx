@@ -386,10 +386,15 @@ test("backend database details show run snapshots and refresh after reconnection
   assert.match(frame({ ...status, instances: [] }), /No profiles configured/);
 });
 
-test("removes the user-home prefix from the titlebar", () => {
+test("formats the terminal title and strips control characters", () => {
+  assert.equal(titlebarSequence(1), "\u001B]1;plrunner\u0007");
   assert.equal(
-    titlebarSequence("/Users/example/Documents/PrairieLearn", "/Users/example"),
-    "\u001B]0;Documents/PrairieLearn\u0007",
+    titlebarSequence(1, "feature\u001B\u0007\u009C branch"),
+    "\u001B]1;plrunner · feature branch\u0007",
+  );
+  assert.equal(
+    titlebarSequence(0, "feature branch"),
+    "\u001B]0;plrunner · feature branch\u0007",
   );
 });
 

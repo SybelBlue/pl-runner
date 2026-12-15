@@ -3,24 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import {
-  completeDirectoryPath,
-  displayHomeRelativePath,
-} from "../src/system/path.ts";
-
-test("displays paths below the home directory without the home prefix", () => {
-  assert.equal(
-    displayHomeRelativePath(
-      "/Users/example/Documents/PrairieLearn",
-      "/Users/example",
-    ),
-    "Documents/PrairieLearn",
-  );
-  assert.equal(
-    displayHomeRelativePath("/opt/PrairieLearn", "/Users/example"),
-    "/opt/PrairieLearn",
-  );
-});
+import { completeDirectoryPath } from "../src/system/path.ts";
 
 test("completes directories while preserving the input path style", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pl-path-test-"));
