@@ -43,9 +43,22 @@ export function formatRunEvent(
 
 export function sanitizeTerminalText(value: string): string {
   return value
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c)/g, "")
+    .replace(
+      /\\{1,2}(?:u001b|x1b)\][^\r\n]*?(?:\\{1,2}(?:u0007|x07)|\\{1,2}(?:u001b|x1b)\\{1,2})/gi,
+      "",
+    )
+    .replace(/(?:\x1b\[|\x9b|\\{1,2}(?:u001b|x1b)\[)[0-?]*[ -/]*[@-~]/gi, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "");
+}
+
+function omitBareTerminalStyles(message: string): string {
+  // PrairieLearn's stack formatter can drop the escape character. Require a
+  // reset and a style on the same line to distinguish these from bracketed text.
+  if (!message.includes("[0m") || !/\[(?!0m)[\d;:]+m(?!\w*\])/.test(message))
+    return message;
+
+  return message.replace(/\[0m|\[[\d;:]+m(?!\w*\])/g, "");
 }
 
 export class EventLog {
@@ -71,6 +84,7 @@ export class EventLog {
   append(source: LogSource, phase: string, rawMessage: string): Promise<void> {
     const messages = sanitizeTerminalText(rawMessage)
       .split(/\r?\n/)
+      .map(omitBareTerminalStyles)
       .filter((line) => line.length > 0);
     if (messages.length === 0) return this.writeQueue;
 
@@ -189,8 +203,13 @@ export async function readEventLog(
     if (!line) continue;
     try {
       const event = JSON.parse(line) as RunEvent;
-      if (typeof event.seq === "number" && event.seq > afterSeq)
+      if (typeof event.seq === "number" && event.seq > afterSeq) {
+        if (typeof event.message === "string")
+          event.message = omitBareTerminalStyles(
+            sanitizeTerminalText(event.message),
+          );
         events.push(event);
+      }
     } catch {
       // Ignore a partial final line while another process is appending.
     }

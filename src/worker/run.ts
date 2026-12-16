@@ -328,7 +328,7 @@ export async function launchRun(
           ["-C", launchPath, "dev"],
           {
             quiet: config.quiet,
-            env: { ...launchEnv, FORCE_COLOR: "1" },
+            env: { ...launchEnv, FORCE_COLOR: "1", PYTHON_COLORS: "0" },
             handleSignals: false,
             onSpawn: (pid) => {
               control.onSpawn?.(pid);

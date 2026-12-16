@@ -7,6 +7,7 @@ import {
   EventLog,
   formatRunEvent,
   omitDependencyPackageChanges,
+  readEventLog,
   readEvents,
   sanitizeTerminalText,
 } from "../src/worker/event-log.ts";
@@ -57,6 +58,16 @@ test("sanitizes terminal control sequences", () => {
     sanitizeTerminalText("red\x1b[31m!\x1b[0m\x1b]11;#fff\x07"),
     "red!",
   );
+  assert.equal(
+    sanitizeTerminalText("\x1b]11;?\x1b\\first\x1b]11;?\x1b\\ second\x1b[6n"),
+    "first second",
+  );
+  assert.equal(
+    sanitizeTerminalText(
+      String.raw`\u001b]11;?\u0007\u001b[33mwarning\x1b[0m\u001b[6n`,
+    ),
+    "warning",
+  );
 });
 
 test("persists sequenced stdout and stderr events", async () => {
@@ -68,8 +79,13 @@ test("persists sequenced stdout and stderr events", async () => {
     const log = new EventLog(file, "run");
     await log.initialize();
     await log.append("stdout", "server", "one\ntwo\n");
-    await log.append("stderr", "server", "three");
+    await log.append("stderr", "server", String.raw`\u001b[33mthree\u001b[0m`);
+    await log.append("stderr", "server", "\x1b]11;?\x07\x1b[6n");
     await log.flush();
+    assert.doesNotMatch(
+      await fs.readFile(file, "utf8"),
+      /\[33m|\[0m|\]11;|\[6n/,
+    );
     const events = await readEvents(file, 10);
     assert.deepEqual(
       events.map(({ seq, source, message }) => ({ seq, source, message })),
@@ -79,6 +95,37 @@ test("persists sequenced stdout and stderr events", async () => {
         { seq: 3, source: "stderr", message: "three" },
       ],
     );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cleans retained traceback styles while preserving bracketed text", async () => {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "pl-event-log-test-"),
+  );
+  try {
+    const file = path.join(directory, "events.jsonl");
+    const events = [
+      event(
+        1,
+        '  f"[0m[1;4;33mDuplicate params variable name: [0m[1;4;33m{[0m[1;4mname[0m[1;4;33m}"[0m',
+      ),
+      event(2, String.raw`\u001b[31mValueError\u001b[0m: invalid`),
+      event(3, "rate(requests[5m]) and [0m]"),
+      event(4, "[31mrate(requests[5m])[0m"),
+    ];
+    await fs.writeFile(
+      file,
+      events.map((item) => JSON.stringify(item)).join("\n"),
+    );
+
+    assert.deepEqual(await readEventLog(file), [
+      { ...events[0], message: '  f"Duplicate params variable name: {name}"' },
+      { ...events[1], message: "ValueError: invalid" },
+      events[2],
+      { ...events[3], message: "rate(requests[5m])" },
+    ]);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
