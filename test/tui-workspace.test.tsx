@@ -323,13 +323,12 @@ test(
       await waitFor(
         /› feature branch with a deliberately long tab name · stopped/,
       );
-      assert.match(frame(), /alpha · stopped/);
+      assert.match(frame(), /stopped · localhost:/);
       key("\r");
-      await waitFor(/long tab name · stopped/);
       await waitFor(() => terminalProfileNames.at(-1) === longName);
       assert.match(tabStrip(), /‹/);
       key(right);
-      await waitFor(/omega · stopped/);
+      await waitFor(() => /\[omega\]/.test(tabStrip()));
       key(right);
       await waitFor(/Running · pid \d+/);
       assert.match(tabStrip(), /omega\s+\[settings\]\s*$/);
@@ -379,7 +378,7 @@ test(
       key(left);
       await waitFor(/Running · pid \d+/);
       key(left);
-      await waitFor(/omega · stopped/);
+      await waitFor(() => /\[omega\]/.test(tabStrip()));
 
       resize(64, 15);
       command("tab alpha");
@@ -434,7 +433,11 @@ test(
       finishSave = undefined;
       await waitFor(/alpha-edited/);
       key(left);
-      await waitFor(/alpha-edited · stopped/);
+      await waitFor(
+        () =>
+          /\[alpha-edited\]/.test(tabStrip()) &&
+          /stopped · localhost:/.test(frame()),
+      );
       await waitFor(() => terminalProfileNames.at(-1) === "alpha-edited");
       assert.equal(status.instances[0]?.config.quiet, true);
 
@@ -656,7 +659,11 @@ test(
       await waitFor(/Finish saving this profile/);
       assert.doesNotMatch(mutations.join(), /instance.start/);
       command("retry-save");
-      await waitFor(/alpha-edited-retry · stopped/);
+      await waitFor(
+        () =>
+          status.instances[0]?.name === "alpha-edited-retry" &&
+          /stopped · localhost:/.test(frame()),
+      );
 
       key(":r");
       await waitFor(/:\[r\]un · Start the selected profile/);
@@ -672,7 +679,7 @@ test(
       assert.deepEqual(starts, [{ instanceId: "0", allowPullFailure: true }]);
 
       command("n docker");
-      await waitFor(/server-1 · stopped · localhost:3008/);
+      await waitFor(/stopped · localhost:3008/);
       assert.equal(status.instances.at(-1)?.config.mode, "docker");
       command("b");
       await waitFor(/^Linked databases$/m);
@@ -689,7 +696,7 @@ test(
       await waitFor(/^Select a Git profile first\.$/m);
       assert.doesNotMatch(frame(), /\[y\/N\]/);
       command("back");
-      await waitFor(/server-1 · stopped · localhost:3008/);
+      await waitFor(/stopped · localhost:3008/);
       const deletePrompt = /Delete “server-1”[\s\S]*\[y\/N\]/;
       for (const cancel of ["\r", "n", "\u001b"]) {
         command("delete");
@@ -697,14 +704,18 @@ test(
         key(":r");
         key(cancel);
         await waitFor(/:logs open in editor/);
-        assert.match(frame(), /server-1 · stopped/);
+        assert.match(frame(), /stopped · localhost:3008/);
       }
       assert.doesNotMatch(mutations.join(), /instance.delete/);
       command("delete");
       await waitFor(deletePrompt);
       key("y");
       key("y");
-      await waitFor(/alpha-edited-retry · stopped/);
+      await waitFor(
+        () =>
+          status.instances.length === names.length &&
+          /stopped · localhost:/.test(frame()),
+      );
       assert.equal(status.instances.length, names.length);
       assert.equal(starts.length, 1);
       assert.equal(
@@ -713,7 +724,10 @@ test(
       );
 
       command("t beta");
-      await waitFor(/beta · running/);
+      await waitFor(
+        () =>
+          /\[beta\]/.test(tabStrip()) && /running · localhost:/.test(frame()),
+      );
       command("s");
       await waitFor(() => stops.length === 1);
       assert.deepEqual(stops, ["1"]);
@@ -724,7 +738,10 @@ test(
       key(" ");
       await waitFor(/Auto-save · Off/);
       command("back");
-      await waitFor(/beta · running/);
+      await waitFor(
+        () =>
+          /\[beta\]/.test(tabStrip()) && /running · localhost:/.test(frame()),
+      );
 
       const editName = async (saved: string, suffix: string) => {
         command(`tab ${saved}`);
@@ -772,7 +789,11 @@ test(
       await waitFor(/The save was rejected · :w retry/);
       assert.equal(status.instances[0]?.name, "alpha-edited-retry");
       command("w");
-      await waitFor(/alpha-edited-retry-manual · stopped/);
+      await waitFor(
+        () =>
+          status.instances[0]?.name === "alpha-edited-retry-manual" &&
+          /stopped · localhost:/.test(frame()),
+      );
       assert.equal(status.instances[2]?.name, "gamma");
       assert.equal(saveCount, beforeManual + 2);
       command("w");
@@ -808,11 +829,19 @@ test(
       await waitFor(/Auto-save · On/);
       await waitFor(() => saveCount === beforeManual + 4);
       command("back");
-      await waitFor(/gamma-flush · stopped/);
+      await waitFor(
+        () =>
+          status.instances[2]?.name === "gamma-flush" &&
+          /stopped · localhost:/.test(frame()),
+      );
       command("tab alpha-edited-retry-manual");
       await waitFor(/The save was rejected/);
       command("retry-save");
-      await waitFor(/alpha-edited-retry-manual-flush · stopped/);
+      await waitFor(
+        () =>
+          status.instances[0]?.name === "alpha-edited-retry-manual-flush" &&
+          /stopped · localhost:/.test(frame()),
+      );
 
       command("settings");
       await waitFor(/Auto-save · On/);
@@ -824,7 +853,7 @@ test(
       assert.equal(status.instances[2]?.name, "gamma-flush");
 
       view = render(<Dashboard />);
-      await waitFor(/alpha-edited-retry-manual-flush · stopped/);
+      await waitFor(/stopped · localhost:/);
       command("settings");
       await waitFor(/Auto-save · Off/);
       const settingsFile = path.join(

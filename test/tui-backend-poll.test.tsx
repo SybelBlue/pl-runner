@@ -151,7 +151,7 @@ test(
       });
       view = render(<App />);
       await waitUntil(() =>
-        /scratch · stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
+        /stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
       );
       view.stdin.write(":backend");
       view.stdin.write("\r");
@@ -268,7 +268,7 @@ test(
       view.stdin.write(":back");
       view.stdin.write("\r");
       await waitUntil(() =>
-        /scratch · stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
+        /stopped · localhost:3000/.test(view?.lastFrame() ?? ""),
       );
       view.stdin.write(":delete");
       view.stdin.write("\r");

@@ -55,7 +55,7 @@ const dockerConfig: Extract<LaunchConfig, { mode: "docker" }> = {
   quiet: false,
 };
 
-test("renders the dashboard status summary", () => {
+test("renders the dashboard status summary without the profile name", () => {
   const status: SupervisorStatus = {
     backend: {
       running: true,
@@ -89,8 +89,9 @@ test("renders the dashboard status summary", () => {
   const view = render(<ProfileHeader instance={status.instances[0]!} />);
   assert.match(
     view.lastFrame() ?? "",
-    /alpha · running · localhost:3000 · run 12345678/,
+    /^running · localhost:3000 · run 12345678$/,
   );
+  assert.doesNotMatch(view.lastFrame() ?? "", /alpha/);
 });
 
 test("only enables restart while the instance is running", () => {

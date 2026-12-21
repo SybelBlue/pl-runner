@@ -1938,13 +1938,11 @@ export function ProfileHeader({
 }: {
   instance: InstanceStatus;
 }): React.ReactElement {
-  const { name, config, run } = instance;
+  const { config, run } = instance;
   const state = run?.state ?? "stopped";
   return (
     <Box flexShrink={0}>
       <Text>
-        <Text bold>{name}</Text>
-        {" · "}
         <Text
           color={
             state === "running"
