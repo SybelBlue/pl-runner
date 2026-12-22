@@ -1971,16 +1971,21 @@ export function LogLine({
   const color = logColor(event);
   const prefix = formatRunEventPrefix(event.phase, previousPhase);
   return (
-    <Box flexShrink={0}>
-      <Box width={prefix.length} flexShrink={0}>
-        <Text dimColor color={color}>
-          {prefix}
-        </Text>
-      </Box>
-      <Box flexGrow={1}>
-        <Text color={color} dimColor={color === undefined}>
-          {event.message}
-        </Text>
+    <Box flexDirection="column" flexShrink={0}>
+      {previousPhase !== undefined && event.phase !== previousPhase ? (
+        <Text> </Text>
+      ) : null}
+      <Box>
+        <Box width={prefix.length} flexShrink={0}>
+          <Text dimColor color={color}>
+            {prefix}
+          </Text>
+        </Box>
+        <Box flexGrow={1}>
+          <Text color={color} dimColor={color === undefined}>
+            {event.message}
+          </Text>
+        </Box>
       </Box>
     </Box>
   );

@@ -38,7 +38,9 @@ export function formatRunEvent(
   event: RunEvent,
   previousPhase?: string,
 ): string {
-  return `${formatRunEventPrefix(event.phase, previousPhase)}${event.message}`;
+  const separator =
+    previousPhase !== undefined && event.phase !== previousPhase ? "\n" : "";
+  return `${separator}${formatRunEventPrefix(event.phase, previousPhase)}${event.message}`;
 }
 
 export function sanitizeTerminalText(value: string): string {

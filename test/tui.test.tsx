@@ -700,6 +700,28 @@ test("indents wrapped log output past the event prefix", () => {
   }
 });
 
+test("separates phase changes in live logs", () => {
+  const events: RunEvent[] = [
+    { ...event(1, "system"), phase: "preparing" },
+    { ...event(2, "stdout"), phase: "preparing" },
+    { ...event(3, "stdout"), phase: "server" },
+  ];
+  const output = renderToString(
+    <Box flexDirection="column" width={30}>
+      {events.map((item, index) => (
+        <LogLine
+          key={item.seq}
+          event={item}
+          previousPhase={events[index - 1]?.phase}
+        />
+      ))}
+    </Box>,
+    { columns: 30 },
+  );
+
+  assert.equal(output, "prep 1\n     2\n\nserv 3");
+});
+
 test("does not overlap mixed log events when a message wraps", () => {
   const events: RunEvent[] = [
     { ...event(544, "stdout"), message: "Exit status 130" },
@@ -718,7 +740,7 @@ test("does not overlap mixed log events when a message wraps", () => {
   const output = renderToString(
     <Box
       width={70}
-      height={4}
+      height={5}
       flexDirection="column"
       overflow="hidden"
       contentOffsetY={1}

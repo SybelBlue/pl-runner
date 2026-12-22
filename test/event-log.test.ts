@@ -47,9 +47,9 @@ test("only labels the first event in each consecutive group", () => {
   assert.deepEqual(lines, [
     "prep message",
     "     message",
-    "serv message",
+    "\nserv message",
     "     message",
-    "prep message",
+    "\nprep message",
   ]);
 });
 
